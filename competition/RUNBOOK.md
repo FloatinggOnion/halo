@@ -33,6 +33,10 @@ Gate. Require five logged optimizer steps with finite loss and finite, nonzero g
 that the inputs contain audio tokens, the labels cover the assistant answer, and a LoRA parameter
 changes. Begin corpus downloads after the job reports `"gate": "PASS"`.
 
+Gate 0 passed on Dec 2, 2026, at commit `9cf6509e`. All five steps had finite loss and nonzero
+gradient norms, and a LoRA parameter changed. The run used the reference PyTorch Mamba kernels.
+[Modal run log](https://modal.com/apps/floatinggonion/main/ap-mcQBxqdCGOReabQrQNKVZZ)
+
 ## Phase 1. Data and splits
 
 Target 12,000 training, 1,500 development, and 1,500 test utterances from
