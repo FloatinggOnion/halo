@@ -1,0 +1,110 @@
+# Audio annotation auditor runbook
+
+Post-train [Nemotron 3.5 Transcribe](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B)
+in Halo 1.3.0 for `ft-nemotron`. Give the model a recording, a draft transcript and any acoustic
+evidence available at inference. Return a JSON decision of `ACCEPT`, `AUTO-FIX` or `HUMAN_LISTEN`,
+with the affected draft span, error type, evidence-backed fix, and risk score. Include a time
+interval when the audio alignment supports it.
+
+The primary metric is error recall at a 10% human review budget. Rank every clip by risk, break
+ties by clip ID, and divide the erroneous clips in the top 10% by all erroneous clips in the split.
+The hallucinated-fix rate should stay below 2%. Report both the unsupported-fix count and the
+number of `AUTO-FIX` predictions so the reader can judge that rate.
+
+## Phase 0. Audio training smoke test
+
+The smoke test pins the NVIDIA checkpoint revision and runs on one Modal H200 using the Halo
+1.3.0 Hopper image. The trainer's custom collator supplies the audio features and scores only the
+assistant response. Use the fixture phrase `The parcel arrives on Tuesday.` for each decision.
+The selected GPU leaves room beyond the checkpoint's 67.5 GB of BF16 weights.
+
+On macOS, generate the fixture and launch with the approved Modal profile.
+
+```bash
+fixture_dir=$(mktemp -d)
+say -v Samantha -r 150 -o "$fixture_dir/fixture.aiff" 'The parcel arrives on Tuesday.'
+ffmpeg -hide_banner -loglevel error -i "$fixture_dir/fixture.aiff" \
+  -ar 16000 -ac 1 -c:a pcm_s16le "$fixture_dir/fixture.wav"
+MODAL_PROFILE=floatinggonion MODAL_IMAGE_BUILDER_VERSION=2025.06 \
+  modal run --detach competition/transcribe_modal.py --audio "$fixture_dir/fixture.wav"
+```
+
+Gate. Require five logged optimizer steps with finite loss and finite, nonzero gradients. Verify
+that the inputs contain audio tokens, the labels cover the assistant answer, and a LoRA parameter
+changes. Begin corpus downloads after the job reports `"gate": "PASS"`.
+
+## Phase 1. Data and splits
+
+Target 12,000 training, 1,500 development, and 1,500 test utterances from
+[VoxPopuli English](https://huggingface.co/datasets/facebook/voxpopuli). Group by speaker and
+recording before splitting. Check exact and near-duplicate transcripts across the three splits.
+Keep raw text for labels and use normalized text for word error rate.
+
+Reserve up to 500 clips per language from the Yoruba, Hausa and French test splits of
+[FLEURS](https://huggingface.co/datasets/google/fleurs). Use AfriSpeech-200 for a separate
+Nigerian-accented English evaluation only if access and the intended use are permitted. Leave it
+out of the required public rerun. [AfriSpeech-200 dataset card](https://huggingface.co/datasets/intronhealth/afrispeech-200)
+
+Gate. Record the actual post-filter counts and source revisions. Check that each 2–25 second clip
+decodes at 16 kHz, speakers and recordings stay within one split, and duplicate clusters stay
+together. Check available word alignments on a sample before committing to timestamp scoring.
+The VoxPopuli Hub English schema omits word timestamps.
+
+## Phase 2. Drafts and labels
+
+Generate drafts with multilingual Whisper-small and align their words to the references. Use
+`ACCEPT` when the draft matches the audio, `AUTO-FIX` for a minor local error with supporting evidence, and
+`HUMAN_LISTEN` for ambiguous errors or changes to entities, numbers or negation. Treat WER as a
+labeling input. Review samples to check whether the decision rules agree with the evidence.
+
+Add entity and number substitutions to a subset of training drafts. Keep the recording and its
+reference transcript intact. Hold out a paired counterfactual slice of up to 500 test
+clips with the same error prevalence in both versions. Keep independent ASR candidates tied to
+the recording.
+
+Gate. Validate every JSON label. Audit 20 counterfactuals against the recording and review the
+observed class balance before training. Score span F1 on examples with verified spans. Score
+timestamp overlap only where reliable time intervals are available and report coverage.
+
+## Phase 3. Baselines
+
+Evaluate seeded random ranking, ASR confidence ranking, and untuned Transcribe on the same
+development set. Record recall at 10% and 20%, AUROC, span F1, JSON validity and supported fixes
+for the methods that emit them. Freeze the scoring rules and tie-breaks.
+
+Gate. Verify the three reruns use identical clips. If confidence fails to beat random, inspect the
+confidence signal and labels before training.
+
+## Phase 4. Supervised fine-tuning
+
+Train through Halo with audio before the draft in the rendered prompt where the checkpoint's
+template preserves that order. Use the Phase 0 loss mask and start with LoRA at a learning rate
+of `1e-4` for up to two epochs. Score development checkpoints at half-epoch intervals.
+
+Gate. Before proceeding to GRPO, require at least 99% valid JSON and a recall gain of at least
+10 percentage points over untuned Transcribe on the same development clips.
+
+## Phase 5. GRPO
+
+Validate audio-conditioned rollouts and training before scaling. Halo 1.3.0's stock GRPO paths
+take text. The pilot must show that audio reaches both the rollout model and the policy forward
+pass. If that path passes, start with eight completions per prompt and sample difficult training
+clips. Score JSON format, decision, localization, and evidence for proposed fixes. Penalize fixes
+the audio or independently produced candidates do not support.
+
+Gate. Confirm completions within groups receive distinct rewards, training stays finite, and
+fresh development generations show fewer unsupported fixes without losing recall. Record the
+measured KL when using a reference penalty. If the pilot fails, carry the evaluated SFT
+checkpoint to final evaluation and report the GRPO result.
+
+## Phase 6. Evaluation and submission
+
+Run the locked baselines and available trained checkpoints on the untouched test sets. Publish
+recall versus review-budget curves, paired counterfactual results, and per-language results.
+Include split sizes and uncertainty, along with calibration and the numerator and denominator of
+the unsupported-fix rate.
+
+Gate. Reproduce the reported results with one evaluation command from a clean checkout. Prepare
+the manifest, submission description, public model and dataset cards, and public writeup. Record
+the model, dataset revisions and third-party licenses. Submit before Dec 10 at 11:59 p.m. Lagos
+time. Leave time for GitHub's competition App to record the push.
