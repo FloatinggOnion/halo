@@ -71,6 +71,11 @@ The job reads the pinned English clip archives and writes 16 kHz mono PCM WAV fi
 `report.json` records the corpus counts, revisions and overlap checks. Reruns reuse prepared clips
 and rescan source archives for missing audio.
 
+The VoxPopuli checks passed on Dec 2, 2026, at commit `0f13ca14`. The manifests contain 12,000
+training, 1,500 development and 1,500 test clips. The run found zero cross-split overlaps in
+speakers, recording sessions, audio checksums or transcripts at the stated similarity threshold.
+[Modal run log](https://modal.com/apps/floatinggonion/main/ap-fcIh9C7Z5X7LbPDOjRR5lZ)
+
 ## Phase 2. Drafts and labels
 
 Generate drafts with multilingual Whisper-small and align their words to the references. Use
