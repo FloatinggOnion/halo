@@ -54,6 +54,23 @@ decodes at 16 kHz, speakers and recordings stay within one split, and duplicate 
 together. Check available word alignments on a sample before committing to timestamp scoring.
 The VoxPopuli Hub English schema omits word timestamps.
 
+### VoxPopuli ingestion
+
+The ingestion uses a fixed hash of each speaker and recording to assign them to a split. It keeps
+a clip only when both assignments agree. It selects the test and development clips first and
+removes cross-split pairs with character-trigram Jaccard similarity of at least 0.85.
+
+```bash
+MODAL_PROFILE=floatinggonion MODAL_IMAGE_BUILDER_VERSION=2025.06 \
+  modal run --detach competition/voxpopuli_modal.py
+```
+
+The job reads the pinned English clip archives and writes 16 kHz mono PCM WAV files and
+`train.jsonl`, `dev.jsonl` and `test.jsonl` to `data/voxpopuli-en` on the
+`halo-transcribe-cache` Modal volume. Audio paths in the manifests are relative to that directory.
+`report.json` records the corpus counts, revisions and overlap checks. Reruns reuse prepared clips
+and rescan source archives for missing audio.
+
 ## Phase 2. Drafts and labels
 
 Generate drafts with multilingual Whisper-small and align their words to the references. Use
