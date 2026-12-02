@@ -92,6 +92,23 @@ Gate. Validate every JSON label. Audit 20 counterfactuals against the recording 
 observed class balance before training. Score span F1 on examples with verified spans. Score
 timestamp overlap only where reliable time intervals are available and report coverage.
 
+### VoxPopuli labeling pilot
+
+The pilot reads only the VoxPopuli training manifest. Whisper-small generates the draft and
+Wav2Vec2 supplies an independent transcript. The labeler accepts equivalent text under Whisper's
+English normalization and keeps raw Unicode character offsets for lexical edits. An automatic
+fix requires a single minor suffix edit corroborated by the second transcript in context.
+
+```bash
+MODAL_PROFILE=floatinggonion MODAL_IMAGE_BUILDER_VERSION=2025.06 \
+  modal run --detach competition/voxpopuli_pilot_modal.py --limit 800
+```
+
+The volume directory `data/voxpopuli-en/phase2-pilot/0-800` holds the label manifest, paired
+counterfactuals and report. The automated audit checks that the alternate transcript supports the
+original token in context and that the counterfactual changes exactly one draft span while
+preserving the audio checksum and reference.
+
 ## Phase 3. Baselines
 
 Evaluate seeded random ranking, ASR confidence ranking, and untuned Transcribe on the same
