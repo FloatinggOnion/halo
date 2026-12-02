@@ -18,9 +18,9 @@ image = (
 )
 
 
-@app.function(image=image, gpu="H100", cpu=4, memory=8192, volumes={"/mnt/halo": volume}, timeout=1200)
-def run(offset, limit):
+def run_pilot(offset, limit, relabel):
     corpus = "/mnt/halo/data/voxpopuli-en"
+    flags = ["--relabel"] if relabel else []
     subprocess.run(
         [
             sys.executable,
@@ -31,12 +31,24 @@ def run(offset, limit):
             str(offset),
             "--limit",
             str(limit),
+            *flags,
         ],
         check=True,
     )
     volume.commit()
 
 
+@app.function(image=image, gpu="H100", cpu=4, memory=8192, volumes={"/mnt/halo": volume}, timeout=1200)
+def transcribe(offset, limit):
+    run_pilot(offset, limit, False)
+
+
+@app.function(image=image, cpu=4, memory=8192, volumes={"/mnt/halo": volume}, timeout=300)
+def review(offset, limit):
+    run_pilot(offset, limit, True)
+
+
 @app.local_entrypoint()
-def main(offset: int = 0, limit: int = 200):
-    run.remote(offset, limit)
+def main(offset: int = 0, limit: int = 200, relabel: bool = False):
+    task = review if relabel else transcribe
+    task.remote(offset, limit)

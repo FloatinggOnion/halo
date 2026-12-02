@@ -107,7 +107,15 @@ MODAL_PROFILE=floatinggonion MODAL_IMAGE_BUILDER_VERSION=2025.06 \
 The volume directory `data/voxpopuli-en/phase2-pilot/0-800` holds the label manifest, paired
 counterfactuals and report. The automated audit checks that the alternate transcript supports the
 original token in context and that the counterfactual changes exactly one draft span while
-preserving the audio checksum and reference.
+preserving the audio checksum and reference. Add `--relabel` to recompute labels from the saved
+drafts and evidence on a CPU.
+
+The Dec 2 pilot returned 272 `ACCEPT`, 527 `HUMAN_LISTEN` and one `AUTO-FIX` on 800 training clips,
+with median normalized WER of 5.0%. The automated audit verified 20 counterfactuals, including
+13 number and seven place-name swaps. The training-data gate remains open because the pilot has
+only one auto-fix example and the listening audit is pending.
+[ASR run](https://modal.com/apps/floatinggonion/main/ap-xMB6tQRq6dEi4YNZVluxbJ) ·
+[Label and span audit](https://modal.com/apps/floatinggonion/main/ap-vfMLXU0QZR95Gz8xSb5397)
 
 ## Phase 3. Baselines
 

@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-TOKEN = re.compile(r"\d+(?:[.,]\d+)*|[^\W_]+(?:['’][^\W_]+)*")
+TOKEN = re.compile(r"[+−-]?[$€£]?\d+(?:[.,]\d+)*(?:[ \t]*[%‰]|st|nd|rd|th)?|[^\W_]+(?:['’][^\W_]+)*", re.IGNORECASE)
 NUMBER_WORDS = frozenset(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
     "seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million "
@@ -46,7 +46,11 @@ class Label(BaseModel):
 
 def tokens(text):
     return [
-        Token(match[0], unicodedata.normalize("NFKC", match[0]).casefold().replace("’", "'"), *match.span())
+        Token(
+            match[0],
+            "".join(unicodedata.normalize("NFKC", match[0]).casefold().replace("’", "'").replace("−", "-").split()),
+            *match.span(),
+        )
         for match in TOKEN.finditer(text)
     ]
 
@@ -143,7 +147,7 @@ def label_draft(draft_text, reference_text, evidence_text, *, standard_wer=None)
         )
     decision = "HUMAN_LISTEN"
     proposed_fix = None
-    if not edits:
+    if not edits and wer == 0:
         decision = "ACCEPT"
     elif len(edits) == 1 and edits[0].kind == "substitution" and wer <= 0.25:
         _, first, _, ref_first, _ = aligned[0]
@@ -156,8 +160,10 @@ def label_draft(draft_text, reference_text, evidence_text, *, standard_wer=None)
 
 
 def verify_label(label, draft, reference, *, standard_wer=None):
-    if (label.decision == "ACCEPT") != (not label.edits) or (label.decision == "AUTO-FIX") != (
-        label.proposed_fix is not None
+    if (
+        (label.decision == "ACCEPT" and (label.edits or label.wer != 0))
+        or (label.decision == "AUTO-FIX") != (label.proposed_fix is not None)
+        or (label.decision == "AUTO-FIX" and len(label.edits) != 1)
     ):
         raise ValueError("Triage decision and edits disagree.")
     if standard_wer == 0:
@@ -195,7 +201,12 @@ def counterfactual(row, kind):
         if kind == "number":
             if not number_token(original):
                 continue
-            replacement = "417.8" if original.normalized != "417.8" else "618.4"
+            replacement = "618.4" if "417.8" in original.normalized else "417.8"
+            currency = re.search(r"[$€£]", original.raw)
+            if currency:
+                replacement = currency[0] + replacement
+            if original.normalized.endswith(("%", "‰")):
+                replacement += original.normalized[-1]
         elif kind == "entity":
             if original.normalized not in PLACE_NAMES or not original.raw.istitle():
                 continue

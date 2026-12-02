@@ -116,16 +116,9 @@ def audit_counterfactuals(rows, processor):
     return pairs
 
 
-def pilot(corpus, output, offset, limit):
-    transformers_logging.set_verbosity_warning()
-    raw_manifest = (corpus / "train.jsonl").read_bytes()
-    lines = raw_manifest.splitlines()[offset : offset + limit]
-    if len(lines) != limit:
-        raise ValueError(f"Expected {limit} training rows from offset {offset}, found {len(lines)}.")
-    manifest = [json.loads(line) for line in lines]
+def infer(corpus, manifest, whisper_processor):
     whisper_id, whisper_rev = WHISPER
     wav_id, wav_rev = WAV2VEC
-    whisper_processor = WhisperProcessor.from_pretrained(whisper_id, revision=whisper_rev)
     whisper_model = WhisperForConditionalGeneration.from_pretrained(
         whisper_id, revision=whisper_rev, dtype=torch.float16, device_map={"": 0}, attn_implementation="sdpa"
     ).eval()
@@ -138,42 +131,73 @@ def pilot(corpus, output, offset, limit):
         audio = [read_audio(corpus, row) for row in batch]
         drafts = transcribe_drafts(whisper_processor, whisper_model, audio)
         for source, samples, (draft, logprob) in zip(batch, audio, drafts, strict=True):
-            draft = draft.strip()
-            reference = source["raw_text"]
-            evidence = transcribe_evidence(wav_processor, wav_model, samples)
-            standard_wer = normalized_wer(
-                normalize_text(whisper_processor, draft), normalize_text(whisper_processor, reference)
-            )
-            label = label_draft(draft, reference, evidence, standard_wer=standard_wer)
-            verify_label(label, draft, reference, standard_wer=standard_wer)
-            equivalent_raw_edits = standard_wer == 0 and (
-                [token.normalized for token in tokens(draft)] != [token.normalized for token in tokens(reference)]
-            )
             rows.append(
                 {
                     "audio_id": source["audio_id"],
                     "audio": source["audio"],
                     "audio_sha256": source["audio_sha256"],
                     "duration_seconds": source["duration_seconds"],
-                    "draft": draft,
-                    "reference": reference,
-                    "evidence": evidence,
+                    "draft": draft.strip(),
+                    "reference": source["raw_text"],
+                    "evidence": transcribe_evidence(wav_processor, wav_model, samples),
                     "whisper_mean_token_logprob": logprob,
-                    "whisper_normalized_text_match": standard_wer == 0,
-                    "normalization_equivalent_raw_edits": equivalent_raw_edits,
-                    "label": label.model_dump(),
                 }
             )
         if len(rows) % 40 == 0:
-            sys.stdout.write(f"Labeled {len(rows)}/{limit} training clips.\n")
+            sys.stdout.write(f"Transcribed {len(rows)}/{len(manifest)} training clips.\n")
             sys.stdout.flush()
+    return rows
+
+
+def pilot(corpus, output, offset, limit, relabel):
+    transformers_logging.set_verbosity_warning()
+    raw_manifest = (corpus / "train.jsonl").read_bytes()
+    manifest_sha = hashlib.sha256(raw_manifest).hexdigest()
+    lines = raw_manifest.splitlines()[offset : offset + limit]
+    if len(lines) != limit:
+        raise ValueError(f"Expected {limit} training rows from offset {offset}, found {len(lines)}.")
+    manifest = [json.loads(line) for line in lines]
+    whisper_id, whisper_rev = WHISPER
+    wav_id, wav_rev = WAV2VEC
+    whisper_processor = WhisperProcessor.from_pretrained(whisper_id, revision=whisper_rev)
+    if relabel:
+        prior = json.loads((output / "report.json").read_text())
+        if prior["train_manifest_sha256"] != manifest_sha or prior["offset"] != offset or prior["clips"] != limit:
+            raise ValueError("Saved hypotheses do not match this training manifest and slice.")
+        if prior["whisper"] != {"model": whisper_id, "revision": whisper_rev} or prior["evidence"] != {
+            "model": wav_id,
+            "revision": wav_rev,
+        }:
+            raise ValueError("Saved hypotheses were generated using different ASR models.")
+        rows = [json.loads(line) for line in (output / "labels.jsonl").read_text().splitlines()]
+    else:
+        rows = infer(corpus, manifest, whisper_processor)
+
+    for row, source in zip(rows, manifest, strict=True):
+        if row["audio_id"] != source["audio_id"] or row["audio_sha256"] != source["audio_sha256"]:
+            raise ValueError("A pilot hypothesis is attached to the wrong VoxPopuli clip.")
+        draft, reference = row["draft"], source["raw_text"]
+        standard_wer = normalized_wer(
+            normalize_text(whisper_processor, draft), normalize_text(whisper_processor, reference)
+        )
+        label = label_draft(draft, reference, row["evidence"], standard_wer=standard_wer)
+        verify_label(label, draft, reference, standard_wer=standard_wer)
+        equivalent_raw_edits = standard_wer == 0 and (
+            [token.normalized for token in tokens(draft)] != [token.normalized for token in tokens(reference)]
+        )
+        row.update(
+            reference=reference,
+            whisper_normalized_text_match=standard_wer == 0,
+            normalization_equivalent_raw_edits=equivalent_raw_edits,
+            label=label.model_dump(),
+        )
 
     variants = audit_counterfactuals(rows, whisper_processor)
     counts = Counter(row["label"]["decision"] for row in rows)
     report = {
         "pilot": "COMPLETE",
         "training_data_gate": "REVIEW_REQUIRED",
-        "train_manifest_sha256": hashlib.sha256(raw_manifest).hexdigest(),
+        "train_manifest_sha256": manifest_sha,
         "offset": offset,
         "clips": len(rows),
         "counts": dict(counts),
@@ -181,6 +205,7 @@ def pilot(corpus, output, offset, limit):
         "empty_drafts": sum(not row["draft"] for row in rows),
         "empty_evidence": sum(not row["evidence"] for row in rows),
         "normalization_equivalent_raw_edits": sum(row["normalization_equivalent_raw_edits"] for row in rows),
+        "unlocalized_errors": sum(row["label"]["wer"] > 0 and not row["label"]["edits"] for row in rows),
         "counterfactuals_checked": len(variants),
         "counterfactual_counts": dict(Counter(row["counterfactual_kind"] for row in variants)),
         "listening_audit": "PENDING",
@@ -203,7 +228,8 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--limit", type=int, default=200)
+    parser.add_argument("--relabel", action="store_true", help="Reuse stored ASR hypotheses.")
     args = parser.parse_args()
     if args.offset < 0 or args.limit < 1:
         parser.error("offset must be non-negative and limit must be positive")
-    pilot(args.corpus, args.output, args.offset, args.limit)
+    pilot(args.corpus, args.output, args.offset, args.limit, args.relabel)
