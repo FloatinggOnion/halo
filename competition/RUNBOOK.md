@@ -121,8 +121,8 @@ all 20 counterfactuals. For the 10 natural near misses, the disputed word matche
 seven clips and the reference in three. These clips were selected for single-substitution
 disagreements. Keep the seven reference disagreements out of automatic correction targets.
 The reviewer could not distinguish "principle" from "principles" on the sole natural auto-fix.
-Its listening verdict is `HUMAN_LISTEN`. The pilot has zero listening-confirmed automatic fixes,
-so the training-data gate remains pending.
+Its listening verdict is `HUMAN_LISTEN`. That pilot supplied zero listening-confirmed
+automatic fixes.
 
 The controlled check recovered the exact reference word for all 30 seeded inflection edits
 across 18 distinct target words. All 30 protected changes stayed `HUMAN_LISTEN`: 13 numbers,
@@ -220,8 +220,7 @@ audio after the draft, matching the baseline input order.
 The full training-label scan matched all 12,000 manifest clips. It returned 4,349 `ACCEPT`,
 7,639 `HUMAN_LISTEN`, and 12 provisional natural `AUTO-FIX` decisions. One of the proposed
 fixes already has an unclear listening verdict. The other 11 are in `candidates.jsonl`
-under `data/voxpopuli-en/phase2-pilot/train-review` on the pilot volume. Listen to those clips
-before using any of the 11 as training targets.
+under `data/voxpopuli-en/phase2-pilot/train-review` on the pilot volume.
 [Modal labeling run](https://modal.com/apps/floatinggonion/main/ap-imCPSwy5A2elPq5yrZuDzr)
 
 ```bash
@@ -229,6 +228,20 @@ MODAL_PROFILE=floatinggonion MODAL_IMAGE_BUILDER_VERSION=2025.06 \
   modal run --detach competition/voxpopuli_pilot_modal.py \
   --offset 800 --limit 11200 --shard-size 1400
 ```
+
+Listening resolved all 12 natural proposals with six confirmations, four draft matches, and
+two unclear verdicts. The training set excludes 11 clips where listening supported the draft
+word, including seven reviewed during Phase 2. It assigns the two unclear clips to
+`HUMAN_LISTEN` with no span or fix and includes the 20 reviewed protected variants.
+The resulting 12,009 targets contain 4,349 `ACCEPT`, 7,654 `HUMAN_LISTEN`, and six
+`AUTO-FIX` examples. The listening counts describe training data. Held-out fix precision
+remains unmeasured. The targets and report are in `data/voxpopuli-en/phase4/targets` on the
+pilot volume.
+
+The H200 SFT pilot ran one real example per decision. All three updates had finite losses
+and nonzero gradients. The saved LoRA adapter pins the same Nemotron base revision as the
+zero-shot baseline. The pilot report and checkpoint are in `data/voxpopuli-en/phase4/pilot`.
+[Modal pilot](https://modal.com/apps/floatinggonion/main/ap-hN5LAS0E02DuSr4fg0nEBS)
 
 Gate. Before proceeding to GRPO, require at least 99% valid JSON and beat Whisper confidence
 at the same 10% review budget. On this development split, that means catching at least 131 of

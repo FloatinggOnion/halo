@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import sys
 from functools import partial
 from pathlib import Path
@@ -55,8 +56,13 @@ class HalfEpochCheckpoints(TrainerCallback):
         return control
 
 
-def run(corpus, targets_path, output, preflight):
+def run(corpus, targets_path, output, preflight, pilot=False):
     rows = load_targets(corpus, targets_path)
+    if pilot:
+        rows = [
+            next(row for row in rows if row["target"]["decision"] == decision)
+            for decision in ("ACCEPT", "HUMAN_LISTEN", "AUTO-FIX")
+        ]
     processor = AutoProcessor.from_pretrained(MODEL, revision=REVISION)
     processor.tokenizer.padding_side = "right"
     collator = AudioCollator(processor, partial(read_audio, corpus), instruction=PROMPT)
@@ -81,15 +87,18 @@ def run(corpus, targets_path, output, preflight):
         output_dir=str(output),
         num_train_epochs=2,
         per_device_train_batch_size=1,
-        gradient_accumulation_steps=8,
+        gradient_accumulation_steps=1 if pilot else 8,
+        max_steps=len(rows) if pilot else -1,
         learning_rate=1e-4,
         lr_scheduler_type="cosine",
         bf16=True,
         loss_type="nll",
         packing=False,
         remove_unused_columns=False,
-        logging_steps=10,
-        save_strategy="no",
+        logging_steps=1 if pilot else 10,
+        logging_nan_inf_filter=False,
+        save_strategy="steps" if pilot else "no",
+        save_steps=len(rows) if pilot else 500,
         save_total_limit=4,
         report_to="none",
     )
@@ -102,9 +111,25 @@ def run(corpus, targets_path, output, preflight):
         peft_config=LoraConfig(r=8, lora_alpha=16, target_modules=r".*language_model.*\.q_proj", revision=REVISION),
         parallelism_config=ParallelismConfig(use_grouped_gemm=False),
         data_collator=collator,
-        callbacks=[HalfEpochCheckpoints()],
+        callbacks=[] if pilot else [HalfEpochCheckpoints()],
     )
     trainer.train()
+    if pilot:
+        steps = [item for item in trainer.state.log_history if "loss" in item]
+        if len(steps) != len(rows) or not all(
+            math.isfinite(item["loss"]) and math.isfinite(item["grad_norm"]) and item["grad_norm"] > 0
+            for item in steps
+        ):
+            raise RuntimeError(f"Invalid pilot training steps: {steps}.")
+        adapter = output / f"checkpoint-{len(rows)}"
+        if not (adapter / "adapter_model.safetensors").is_file():
+            raise RuntimeError("The SFT pilot did not save PEFT adapter weights.")
+        adapter_config = json.loads((adapter / "adapter_config.json").read_text())
+        if adapter_config["revision"] != REVISION:
+            raise RuntimeError("The saved adapter does not pin the expected base revision.")
+        result = {"pilot": "PASS", "steps": steps, "adapter": str(adapter)}
+        (output / "report.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+        sys.stdout.write(json.dumps(result) + "\n")
 
 
 if __name__ == "__main__":
@@ -112,6 +137,8 @@ if __name__ == "__main__":
     parser.add_argument("corpus", type=Path)
     parser.add_argument("targets", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--preflight", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--preflight", action="store_true")
+    mode.add_argument("--pilot", action="store_true")
     args = parser.parse_args()
-    run(args.corpus, args.targets, args.output, args.preflight)
+    run(args.corpus, args.targets, args.output, args.preflight, args.pilot)

@@ -1,4 +1,4 @@
-"""Check the Transcribe SFT collator on a Modal CPU."""
+"""Check the Transcribe SFT collator and train a small adapter on Modal."""
 
 import subprocess
 import sys
@@ -34,6 +34,28 @@ def preflight(targets):
         )
 
 
+@app.function(image=image, gpu="H200", cpu=4, memory=98304, volumes={"/mnt/halo": volume}, timeout=1200)
+def pilot_sft():
+    corpus = "/mnt/halo/data/voxpopuli-en"
+    subprocess.run(
+        [
+            sys.executable,
+            "/root/transcribe_sft.py",
+            corpus,
+            f"{corpus}/phase4/targets/targets.jsonl",
+            f"{corpus}/phase4/pilot",
+            "--pilot",
+        ],
+        check=True,
+    )
+    volume.commit()
+
+
 @app.local_entrypoint()
-def main(targets: str):
-    preflight.remote(Path(targets).read_bytes())
+def main(targets: str = "", pilot: bool = False):
+    if pilot and not targets:
+        pilot_sft.remote()
+    elif targets and not pilot:
+        preflight.remote(Path(targets).read_bytes())
+    else:
+        raise ValueError("Provide --targets for preflight or use --pilot for the SFT pilot.")
