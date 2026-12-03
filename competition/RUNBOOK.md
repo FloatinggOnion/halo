@@ -94,7 +94,7 @@ timestamp overlap only where reliable time intervals are available and report co
 
 ### VoxPopuli labeling pilot
 
-The pilot reads only the VoxPopuli training manifest. Whisper-small generates the draft and
+The training pilot reads the VoxPopuli training manifest. Whisper-small generates the draft and
 Wav2Vec2 supplies an independent transcript. The labeler accepts equivalent text under Whisper's
 English normalization and keeps raw Unicode character offsets for lexical edits. An automatic
 fix requires a single minor suffix edit corroborated by the second transcript in context.
@@ -137,6 +137,21 @@ The `controlled/` subdirectory of the pilot volume directory holds `controlled.j
 ```bash
 python competition/voxpopuli_autofix.py <pilot-dir> <output-dir>
 ```
+
+Screen all 1,500 development clips for natural automatic fixes with the same ASR models and
+label rules. The results are saved to `data/voxpopuli-en/phase2-dev/0-1500` on the pilot volume.
+Listen to each proposed fix and record whether the audio supports it, contradicts it or is
+unclear. Report the number of proposed fixes out of all clips and give the listening counts.
+
+```bash
+MODAL_PROFILE=floatinggonion MODAL_IMAGE_BUILDER_VERSION=2025.06 \
+  modal run --detach competition/voxpopuli_pilot_modal.py --split dev --limit 1500
+```
+
+The Dec 3 development run returned 545 `ACCEPT`, 955 `HUMAN_LISTEN` and zero `AUTO-FIX`
+decisions. Median normalized WER was 4.5%. With zero proposals, there are no clips to audit
+for automatic fixes, and precision on natural fixes remains unmeasured.
+[Modal run log](https://modal.com/apps/floatinggonion/main/ap-Xo3uCqMGqRvFk3hXLGOzOf)
 
 ## Phase 3. Baselines
 

@@ -1,4 +1,4 @@
-"""Generate and check a small training-only VoxPopuli labeling pilot."""
+"""Generate and check VoxPopuli labels on training or development clips."""
 
 import argparse
 import hashlib
@@ -116,7 +116,7 @@ def audit_counterfactuals(rows, processor):
     return pairs
 
 
-def infer(corpus, manifest, whisper_processor):
+def infer(corpus, manifest, whisper_processor, split):
     whisper_id, whisper_rev = WHISPER
     wav_id, wav_rev = WAV2VEC
     whisper_model = WhisperForConditionalGeneration.from_pretrained(
@@ -144,26 +144,29 @@ def infer(corpus, manifest, whisper_processor):
                 }
             )
         if len(rows) % 40 == 0:
-            sys.stdout.write(f"Transcribed {len(rows)}/{len(manifest)} training clips.\n")
+            sys.stdout.write(f"Transcribed {len(rows)}/{len(manifest)} {split} clips.\n")
             sys.stdout.flush()
     return rows
 
 
-def pilot(corpus, output, offset, limit, relabel):
+def pilot(corpus, output, offset, limit, relabel, split="train"):
     transformers_logging.set_verbosity_warning()
-    raw_manifest = (corpus / "train.jsonl").read_bytes()
+    manifest_key = f"{split}_manifest_sha256"
+    raw_manifest = (corpus / f"{split}.jsonl").read_bytes()
     manifest_sha = hashlib.sha256(raw_manifest).hexdigest()
     lines = raw_manifest.splitlines()[offset : offset + limit]
     if len(lines) != limit:
-        raise ValueError(f"Expected {limit} training rows from offset {offset}, found {len(lines)}.")
+        raise ValueError(f"Expected {limit} {split} rows from offset {offset}, found {len(lines)}.")
     manifest = [json.loads(line) for line in lines]
+    if any(not row["audio"].startswith(f"audio/{split}/") for row in manifest):
+        raise ValueError(f"The {split} manifest contains audio from another split.")
     whisper_id, whisper_rev = WHISPER
     wav_id, wav_rev = WAV2VEC
     whisper_processor = WhisperProcessor.from_pretrained(whisper_id, revision=whisper_rev)
     if relabel:
         prior = json.loads((output / "report.json").read_text())
-        if prior["train_manifest_sha256"] != manifest_sha or prior["offset"] != offset or prior["clips"] != limit:
-            raise ValueError("Saved hypotheses do not match this training manifest and slice.")
+        if prior[manifest_key] != manifest_sha or prior["offset"] != offset or prior["clips"] != limit:
+            raise ValueError(f"Saved hypotheses do not match this {split} manifest and slice.")
         if prior["whisper"] != {"model": whisper_id, "revision": whisper_rev} or prior["evidence"] != {
             "model": wav_id,
             "revision": wav_rev,
@@ -171,7 +174,7 @@ def pilot(corpus, output, offset, limit, relabel):
             raise ValueError("Saved hypotheses were generated using different ASR models.")
         rows = [json.loads(line) for line in (output / "labels.jsonl").read_text().splitlines()]
     else:
-        rows = infer(corpus, manifest, whisper_processor)
+        rows = infer(corpus, manifest, whisper_processor, split)
 
     for row, source in zip(rows, manifest, strict=True):
         if row["audio_id"] != source["audio_id"] or row["audio_sha256"] != source["audio_sha256"]:
@@ -192,12 +195,12 @@ def pilot(corpus, output, offset, limit, relabel):
             label=label.model_dump(),
         )
 
-    variants = audit_counterfactuals(rows, whisper_processor)
+    variants = audit_counterfactuals(rows, whisper_processor) if split == "train" else []
     counts = Counter(row["label"]["decision"] for row in rows)
     report = {
         "pilot": "COMPLETE",
         "training_data_gate": "REVIEW_REQUIRED",
-        "train_manifest_sha256": manifest_sha,
+        manifest_key: manifest_sha,
         "offset": offset,
         "clips": len(rows),
         "counts": dict(counts),
@@ -228,8 +231,9 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--limit", type=int, default=200)
+    parser.add_argument("--split", choices=("train", "dev"), default="train")
     parser.add_argument("--relabel", action="store_true", help="Reuse stored ASR hypotheses.")
     args = parser.parse_args()
     if args.offset < 0 or args.limit < 1:
         parser.error("offset must be non-negative and limit must be positive")
-    pilot(args.corpus, args.output, args.offset, args.limit, args.relabel)
+    pilot(args.corpus, args.output, args.offset, args.limit, args.relabel, args.split)

@@ -18,15 +18,18 @@ image = (
 )
 
 
-def run_pilot(offset, limit, relabel):
+def run_pilot(offset, limit, relabel, split):
     corpus = "/mnt/halo/data/voxpopuli-en"
+    output = {"train": "phase2-pilot", "dev": "phase2-dev"}[split]
     flags = ["--relabel"] if relabel else []
     subprocess.run(
         [
             sys.executable,
             "/root/voxpopuli_pilot.py",
             corpus,
-            f"{corpus}/phase2-pilot/{offset}-{limit}",
+            f"{corpus}/{output}/{offset}-{limit}",
+            "--split",
+            split,
             "--offset",
             str(offset),
             "--limit",
@@ -39,16 +42,16 @@ def run_pilot(offset, limit, relabel):
 
 
 @app.function(image=image, gpu="H100", cpu=4, memory=8192, volumes={"/mnt/halo": volume}, timeout=1200)
-def transcribe(offset, limit):
-    run_pilot(offset, limit, False)
+def transcribe(offset, limit, split="train"):
+    run_pilot(offset, limit, False, split)
 
 
 @app.function(image=image, cpu=4, memory=8192, volumes={"/mnt/halo": volume}, timeout=300)
-def review(offset, limit):
-    run_pilot(offset, limit, True)
+def review(offset, limit, split="train"):
+    run_pilot(offset, limit, True, split)
 
 
 @app.local_entrypoint()
-def main(offset: int = 0, limit: int = 200, relabel: bool = False):
+def main(offset: int = 0, limit: int = 200, relabel: bool = False, split: str = "train"):
     task = review if relabel else transcribe
-    task.remote(offset, limit)
+    task.remote(offset, limit, split)
