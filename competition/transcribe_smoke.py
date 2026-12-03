@@ -120,14 +120,7 @@ def read_audio(path):
     return audio
 
 
-def train(audio_path, output_dir):
-    set_seed(42)
-    processor = AutoProcessor.from_pretrained(MODEL, revision=REVISION)
-    processor.tokenizer.padding_side = "right"
-    collator = AudioCollator(processor, read_audio(audio_path))
-    dataset = fixture_rows()
-    collator([dataset[0]])
-
+def load_model():
     # The default Halo loader recasts the audio tower and projection, which Transcribe keeps in FP32.
     model = from_pretrained_verified(
         AutoModelForMultimodalLM,
@@ -144,6 +137,17 @@ def train(audio_path, output_dir):
         or model.model.multi_modal_projector.weight.dtype != torch.float32
     ):
         raise RuntimeError("Transcribe requires FP32 weights in the audio tower and projector.")
+    return model
+
+
+def train(audio_path, output_dir):
+    set_seed(42)
+    processor = AutoProcessor.from_pretrained(MODEL, revision=REVISION)
+    processor.tokenizer.padding_side = "right"
+    collator = AudioCollator(processor, read_audio(audio_path))
+    dataset = fixture_rows()
+    collator([dataset[0]])
+    model = load_model()
     config = SFTConfig(
         output_dir=output_dir,
         max_steps=STEPS,

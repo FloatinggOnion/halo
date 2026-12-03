@@ -159,8 +159,52 @@ Evaluate seeded random ranking, ASR confidence ranking, and untuned Transcribe o
 development set. Record recall at 10% and 20%, AUROC, span F1, JSON validity and supported fixes
 for the methods that emit them. Freeze the scoring rules and tie-breaks.
 
+Use all 1,500 VoxPopuli development clips. Treat a positive normalized WER as a reference
+disagreement. The references can also contain errors. Assign uniform random scores in clip-ID
+order with seed 42. For Whisper, use the negative mean token log probability. Rank larger scores
+first and break ties by clip ID. AUROC gives tied scores half credit.
+
+Give untuned Nemotron the audio and draft. Generate one JSON object with greedy decoding.
+Place invalid audits after valid scores, with the same clip-ID tie-break. Score exact raw
+character spans for the first reference edit, including zero-width insertion anchors.
+Report syntax and schema validity separately. A proposed fix counts as corroborated when it
+matches the aligned reference word and Wav2Vec2 agrees with that word in context. Count every
+JSON object marked `AUTO-FIX` in the denominator, including objects with invalid audit fields.
+Treat this as an ASR check. This split has zero verified time intervals.
+
+```bash
+MODAL_PROFILE=floatinggonion MODAL_IMAGE_BUILDER_VERSION=2025.06 \
+  modal run --detach competition/transcribe_baseline_modal.py
+```
+
+The GPU job writes six shards under `data/voxpopuli-en/phase3/dev` on the pilot volume. Download
+the shards, the corpus manifest `dev.jsonl`, and the development labels at
+`phase2-dev/0-1500/labels.jsonl`. Pass the six shard directories to the scorer in any order.
+
+```bash
+python competition/voxpopuli_baselines.py dev.jsonl labels.jsonl metrics.json \
+  0-250 250-250 500-250 750-250 1000-250 1250-250
+```
+
 Gate. Verify the three reruns use identical clips. If confidence fails to beat random, inspect the
 confidence signal and labels before training.
+
+The Dec 3 run passed the baseline gate. All methods used the same 1,500 clips, with 955
+reference disagreements. Whisper confidence caught 28 more disagreements than random ranking
+in the first 150 reviews.
+
+| Baseline | Recall at 10% | Recall at 20% | AUROC |
+| --- | ---: | ---: | ---: |
+| Seeded random | 10.68% | 21.26% | 0.5256 |
+| Whisper confidence | 13.61% | 26.60% | 0.6632 |
+| Untuned Nemotron Transcribe | 11.52% | 21.47% | 0.4990 |
+
+Nemotron produced 1,500 valid JSON responses and 1,403 valid audits under the schema (93.53%).
+One of 233 predicted spans matched the first reference edit, for 0.17% exact-span F1.
+Zero of its 311 proposed fixes met the aligned-span and independent ASR checks. The split has
+zero verified timestamps. Fix accuracy against human listening remains unmeasured.
+The full score is in `data/voxpopuli-en/phase3/dev/metrics.json` on the pilot volume.
+[Modal run log](https://modal.com/apps/floatinggonion/main/ap-KLZ4Jur0BGuu5Txs6ZPFBs)
 
 ## Phase 4. Supervised fine-tuning
 

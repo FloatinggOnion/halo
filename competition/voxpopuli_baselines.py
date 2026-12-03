@@ -1,0 +1,212 @@
+"""Score Phase 3 baselines against the same VoxPopuli development labels."""
+
+import argparse
+import hashlib
+import json
+import math
+import random
+import sys
+from collections import Counter
+from itertools import groupby
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from voxpopuli_labels import supports_context, tokens
+
+SEED = 42
+BUDGETS = (10, 20)
+
+
+class Audit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    decision: Literal["ACCEPT", "AUTO-FIX", "HUMAN_LISTEN"]
+    error_span: list[int] | None = Field(min_length=2, max_length=2)
+    error_type: Literal["substitution", "missing_word", "extra_word", "unclear"] | None
+    proposed_fix: str | None
+    risk_score: float = Field(ge=0, le=1)
+
+
+def ratio(numerator, denominator):
+    return numerator / denominator if denominator else None
+
+
+def rank_metrics(scores, positives):
+    ranked = sorted(scores, key=lambda clip: (-scores[clip], clip))
+    metrics = {}
+    for percent in BUDGETS:
+        budget = len(ranked) * percent // 100
+        caught = len(positives.intersection(ranked[:budget]))
+        metrics[f"recall_at_{percent}pct"] = {
+            "reviewed": budget,
+            "caught": caught,
+            "recall": ratio(caught, len(positives)),
+        }
+
+    wins = negatives_seen = 0
+    for _, tied in groupby(reversed(ranked), key=scores.__getitem__):
+        group = list(tied)
+        positive_count = len(positives.intersection(group))
+        negative_count = len(group) - positive_count
+        wins += positive_count * (negatives_seen + negative_count / 2)
+        negatives_seen += negative_count
+    metrics["auroc"] = ratio(wins, len(positives) * negatives_seen)
+    return metrics
+
+
+def reject_constant(value):
+    raise ValueError(f"Invalid JSON constant: {value}")
+
+
+def parse_audit(raw, draft):
+    try:
+        value = json.loads(raw, parse_constant=reject_constant)
+    except ValueError:
+        return False, False, None
+    auto = isinstance(value, dict) and value.get("decision") == "AUTO-FIX"
+    try:
+        audit = Audit.model_validate(value)
+    except ValidationError:
+        return True, auto, None
+    if audit.error_span is not None:
+        start, end = audit.error_span
+        if not 0 <= start <= end <= len(draft):
+            return True, auto, None
+        if audit.error_type in ("substitution", "extra_word") and start == end:
+            return True, auto, None
+        if audit.error_type == "missing_word" and start != end:
+            return True, auto, None
+    if audit.decision == "ACCEPT" and (audit.error_span is not None or audit.error_type is not None):
+        return True, auto, None
+    if auto:
+        if not audit.proposed_fix or not audit.proposed_fix.strip() or audit.error_span is None:
+            return True, auto, None
+        if audit.error_type != "substitution":
+            return True, auto, None
+    elif audit.proposed_fix is not None:
+        return True, auto, None
+    return True, auto, audit
+
+
+def supported_fix(audit, row):
+    if audit is None or audit.proposed_fix is None:
+        return False
+    proposed = [word.normalized for word in tokens(audit.proposed_fix)]
+    reference = tokens(row["reference"])
+    for span in row["label"]["edits"]:
+        if span["kind"] != "substitution" or span["draft_span"] != audit.error_span:
+            continue
+        for index, token in enumerate(reference):
+            if [token.start, token.end] == span["reference_span"] and proposed == [token.normalized]:
+                return supports_context(tokens(row["evidence"]), reference, index)
+    return False
+
+
+def score_audits(scores, rows, positives):
+    risk = {}
+    totals = Counter()
+    for clip, row in rows.items():
+        json_valid, auto, audit = parse_audit(scores[clip]["raw_output"], row["draft"])
+        risk[clip] = audit.risk_score if audit is not None else -1.0
+        totals["json_valid"] += json_valid
+        totals["schema_valid"] += audit is not None
+        totals["auto_fixes"] += auto
+        totals["supported"] += auto and supported_fix(audit, row)
+        actual = {tuple(edit["draft_span"]) for edit in row["label"]["edits"][:1]}
+        predicted = {tuple(audit.error_span)} if audit is not None and audit.error_span is not None else set()
+        totals["expected_spans"] += len(actual)
+        totals["predicted_spans"] += len(predicted)
+        totals["matched_spans"] += len(actual & predicted)
+    unsupported = totals["auto_fixes"] - totals["supported"]
+    return {
+        **rank_metrics(risk, positives),
+        "json_valid_count": totals["json_valid"],
+        "json_valid_rate": ratio(totals["json_valid"], len(rows)),
+        "schema_valid_count": totals["schema_valid"],
+        "schema_valid_rate": ratio(totals["schema_valid"], len(rows)),
+        "span_f1": ratio(2 * totals["matched_spans"], totals["expected_spans"] + totals["predicted_spans"]),
+        "reference_spans": totals["expected_spans"],
+        "predicted_spans": totals["predicted_spans"],
+        "matched_spans": totals["matched_spans"],
+        "auto_fix_count": totals["auto_fixes"],
+        "corroborated_fixes": totals["supported"],
+        "uncorroborated_fixes": unsupported,
+        "uncorroborated_fix_rate": ratio(unsupported, totals["auto_fixes"]),
+    }
+
+
+def read_rows(path):
+    raw = path.read_bytes()
+    return [json.loads(line) for line in raw.splitlines()], hashlib.sha256(raw).hexdigest()
+
+
+def read_generation(shards, labels, labels_sha):
+    by_clip = {}
+    common = None
+    for shard in shards:
+        metadata = json.loads((shard / "generation.json").read_text())
+        generated, _ = read_rows(shard / "outputs.jsonl")
+        offset, limit = metadata.pop("offset"), metadata.pop("limit")
+        if metadata["labels_sha256"] != labels_sha or (common is not None and metadata != common):
+            raise ValueError(f"Generation metadata differs in {shard}.")
+        common = metadata
+        expected = labels[offset : offset + limit]
+        if offset < 0 or limit < 1 or len(expected) != len(generated) or len(generated) != limit:
+            raise ValueError(f"Incorrect output count in {shard}.")
+        for result, source in zip(generated, expected, strict=True):
+            clip = result["audio_id"]
+            if clip != source["audio_id"] or result["audio_sha256"] != source["audio_sha256"] or clip in by_clip:
+                raise ValueError(f"Generation outputs have a missing, duplicate or mismatched clip: {clip}.")
+            by_clip[clip] = result
+    if len(by_clip) != len(labels):
+        raise ValueError("Generation must cover every development clip.")
+    return by_clip, common
+
+
+def run(manifest_path, labels_path, shards):
+    labels, labels_sha = read_rows(labels_path)
+    manifest, manifest_sha = read_rows(manifest_path)
+    by_clip = {row["audio_id"]: row for row in labels}
+    for source, row in zip(manifest, labels, strict=True):
+        if (
+            any(source[field] != row[field] for field in ("audio_id", "audio", "audio_sha256"))
+            or source["raw_text"] != row["reference"]
+            or not row["audio"].startswith("audio/dev/")
+        ):
+            raise ValueError("Development labels do not match the manifest.")
+    if len(by_clip) != len(labels) or not labels:
+        raise ValueError("Expected unique labeled development clips.")
+    generated, metadata = read_generation(shards, labels, labels_sha)
+    positives = {clip for clip, row in by_clip.items() if row["label"]["wer"] > 0}
+    confidence = {clip: -row["whisper_mean_token_logprob"] for clip, row in by_clip.items()}
+    if not all(map(math.isfinite, confidence.values())):
+        raise ValueError("Every development clip needs a finite Whisper confidence.")
+    rng = random.Random(SEED)
+    random_scores = {clip: rng.random() for clip in sorted(by_clip)}
+    random_metrics = rank_metrics(random_scores, positives)
+    confidence_metrics = rank_metrics(confidence, positives)
+    beats_random = confidence_metrics["recall_at_10pct"]["caught"] > random_metrics["recall_at_10pct"]["caught"]
+    return {
+        "gate": "PASS" if beats_random else "REVIEW_REQUIRED",
+        "clips": len(by_clip),
+        "reference_disagreements": len(positives),
+        "random_seed": SEED,
+        "manifest_sha256": manifest_sha,
+        "generation": metadata,
+        "random": random_metrics,
+        "whisper_confidence": confidence_metrics,
+        "untuned_transcribe": score_audits(generated, by_clip, positives),
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("labels", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("shards", nargs="+", type=Path)
+    args = parser.parse_args()
+    result = json.dumps(run(args.manifest, args.labels, args.shards), indent=2, allow_nan=False) + "\n"
+    args.output.write_text(result)
+    sys.stdout.write(result)
