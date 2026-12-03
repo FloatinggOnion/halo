@@ -29,6 +29,20 @@ case "${1:-}" in
     tar -xzf "$bucket/inputs/dev.tar.gz" -C "$scratch"
     generate "$output/pilot/checkpoint-3" "$output/pilot-eval" 2
     ;;
+  test)
+    tar -xzf "$bucket/inputs/test.tar.gz" -C "$scratch"
+    label_dir="$output/test/labels"
+    evaluation="$output/test/checkpoint-2253"
+    flags=()
+    if [[ -e "$label_dir/report.json" ]]; then
+      flags+=(--relabel)
+    fi
+    python "$code/voxpopuli_pilot.py" "$scratch" "$label_dir" --split test --limit 1500 "${flags[@]}"
+    python "$code/transcribe_baseline.py" "$scratch" "$label_dir/labels.jsonl" "$evaluation" \
+      --offset 0 --limit 1500 --batch-size 8 --split test --adapter "$output/sft/checkpoint-2253"
+    python "$code/voxpopuli_test_score.py" "$scratch/test.jsonl" "$label_dir/labels.jsonl" \
+      "$evaluation/metrics.json" "$evaluation"
+    ;;
   train)
     train="$output/sft"
     if [[ -e "$train/report.json" ]] || compgen -G "$train/checkpoint-*" >/dev/null; then
@@ -46,7 +60,7 @@ case "${1:-}" in
     done
     ;;
   *)
-    echo "Use pilot, eval-pilot, or train." >&2
+    echo "Use pilot, eval-pilot, train, or test." >&2
     exit 2
     ;;
 esac

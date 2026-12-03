@@ -1,4 +1,4 @@
-"""Export the reviewed VoxPopuli training and development inputs from Modal."""
+"""Export the prepared VoxPopuli inputs from Modal."""
 
 import json
 import sys
@@ -16,8 +16,9 @@ def pack(split):
     corpus = Path("/mnt/halo/data/voxpopuli-en")
     manifest = f"{split}.jsonl"
     auxiliary = {
-        "train": "phase4/targets/targets.jsonl",
-        "dev": "phase2-dev/0-1500/labels.jsonl",
+        "train": ("phase4/targets/targets.jsonl",),
+        "dev": ("phase2-dev/0-1500/labels.jsonl",),
+        "test": (),
     }[split]
     export = corpus / "phase4" / "export"
     export.mkdir(parents=True, exist_ok=True)
@@ -30,7 +31,7 @@ def pack(split):
         raise ValueError("Unexpected sound file in the VoxPopuli manifest.")
     pending = destination.with_suffix(".tmp")
     with tarfile.open(pending, "w:gz", compresslevel=1) as archive:
-        for name in (manifest, auxiliary, *clips):
+        for name in (manifest, *auxiliary, *clips):
             archive.add(corpus / name, arcname=str(name), recursive=False)
     pending.replace(destination)
     volume.commit()
@@ -38,6 +39,7 @@ def pack(split):
 
 
 @app.local_entrypoint()
-def main():
-    for path in pack.map(("train", "dev")):
+def main(test: bool = False):
+    splits = ("test",) if test else ("train", "dev")
+    for path in pack.map(splits):
         sys.stdout.write(path + "\n")

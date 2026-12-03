@@ -284,7 +284,7 @@ Phase 4 ranking gate remains unmet.
 The valid audits used only the two training risk values, 0.1 and 0.9. At 1.5 epochs,
 1,184 clips tied at 0.9. An exploratory re-ranking of the saved development outputs used
 Whisper confidence to break that tie and caught 135 disagreements. The locked score above
-uses clip ID to break ties. The test split remains unopened.
+uses clip ID to break ties. The test split was held out during that comparison.
 [Hugging Face SFT run](https://huggingface.co/jobs/FloatinggOnion/6b11377f219d723235d65577)
 
 ## Phase 5. GRPO
@@ -309,6 +309,30 @@ probability. Rank higher scores first, give schema-invalid Nemotron audits a ris
 and use ascending clip ID for remaining ties. The primary endpoint is reference disagreements
 caught in the first 150 reviews of 1,500 clips. A positive normalized WER marks a reference
 disagreement. The Phase 4 gate still uses the original development ranking.
+
+Export `test.tar.gz` and stage it as `inputs/test.tar.gz` in the Hugging Face bucket. Add
+`voxpopuli_test_score.py` to the Phase 4 code files before launching.
+
+```bash
+MODAL_PROFILE=floatinggonion modal run --detach competition/transcribe_hf_export.py --test
+hf jobs run --detach --name halo-voxpopuli-heldout --flavor h200 --timeout 45m --attempts 1 \
+  -v hf://buckets/FloatinggOnion/halo-transcribe-phase4:/bucket \
+  public.ecr.aws/whitecircle/halo:hopper-1.3.0 -- bash /bucket/code/transcribe_hf_run.sh test
+```
+
+The held-out run found 953 reference disagreements across 1,500 clips. At the primary
+budget, the combined ranking caught 14 disagreements missed by Whisper alone and missed
+seven that Whisper caught, for a net gain of seven.
+
+| Ranking | Caught in 150 reviews | Caught in 300 reviews | AUROC |
+| --- | ---: | ---: | ---: |
+| Whisper confidence | 128 | 248 | 0.6851 |
+| Nemotron risk with Whisper tie-break | 135 | 262 | 0.7686 |
+
+Nemotron returned 1,500 valid JSON objects and 1,497 schema-valid audits. Exact first-span F1
+was 30.74%. The run produced zero automatic fixes, so held-out fix precision remains
+unmeasured. The metrics are under `runs/test/checkpoint-2253` in the private bucket.
+[Held-out run](https://huggingface.co/jobs/FloatinggOnion/6b117cc2eac0109646ac1eee)
 
 Run the locked baselines and available trained checkpoints on the untouched test sets. Publish
 recall versus review-budget curves, paired counterfactual results, and per-language results.

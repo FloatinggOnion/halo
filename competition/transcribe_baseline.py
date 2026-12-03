@@ -51,13 +51,13 @@ def generate_batch(processor, model, corpus, rows):
     )
 
 
-def run(corpus, source, output, offset, limit, batch_size, adapter=None):
+def run(corpus, source, output, offset, limit, batch_size, adapter=None, split="dev"):
     transformers_logging.set_verbosity_warning()
     labels = source.read_bytes()
     labels_sha = hashlib.sha256(labels).hexdigest()
     rows = [json.loads(line) for line in labels.splitlines()[offset : offset + limit]]
-    if len(rows) != limit or any(not row["audio"].startswith("audio/dev/") for row in rows):
-        raise ValueError("Expected the requested slice of VoxPopuli development labels.")
+    if len(rows) != limit or any(not row["audio"].startswith(f"audio/{split}/") for row in rows):
+        raise ValueError(f"Expected the requested slice of VoxPopuli {split} labels.")
     prompt_sha = hashlib.sha256(PROMPT.encode()).hexdigest()
     processor = AutoProcessor.from_pretrained(MODEL, revision=REVISION)
     processor.tokenizer.padding_side = "left"
@@ -111,7 +111,8 @@ if __name__ == "__main__":
     parser.add_argument("--limit", type=int, required=True)
     parser.add_argument("--batch-size", type=int, required=True)
     parser.add_argument("--adapter", type=Path, help="Path to a saved LoRA checkpoint directory.")
+    parser.add_argument("--split", choices=("dev", "test"), default="dev")
     args = parser.parse_args()
     if args.offset < 0 or min(args.limit, args.batch_size) < 1:
         parser.error("Expected nonnegative offset and positive limit and batch size.")
-    run(args.corpus, args.source, args.output, args.offset, args.limit, args.batch_size, args.adapter)
+    run(args.corpus, args.source, args.output, args.offset, args.limit, args.batch_size, args.adapter, args.split)
