@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import torch
-from transcribe_smoke import MODEL, REVISION, load_model
+from transcribe_smoke import MODEL, REVISION, audit_messages, load_model
 from transformers import AutoProcessor
 from transformers.utils import logging as transformers_logging
 from voxpopuli_pilot import SAMPLE_RATE, read_audio, write_text
@@ -32,12 +32,7 @@ def generate_batch(processor, model, corpus, rows):
     audio = [read_audio(corpus, row) for row in rows]
     prompts = [
         processor.apply_chat_template(
-            [
-                {
-                    "role": "user",
-                    "content": [{"type": "audio"}, {"type": "text", "text": PROMPT + row["draft"]}],
-                }
-            ],
+            audit_messages(row["draft"], PROMPT),
             tokenize=False,
             add_generation_prompt=True,
             enable_thinking=False,

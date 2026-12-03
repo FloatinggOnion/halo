@@ -24,60 +24,53 @@ MODEL = "nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B"
 REVISION = "c17667641642c4265ff2b7037dd101b7d4567634"
 STEPS = 5
 SAMPLE_RATE = 16_000
+SMOKE_PROMPT = (
+    "Audit the draft against the recording. Return one JSON object with "
+    "decision, error_span, proposed_fix and risk_score. Draft: "
+)
 
 
 def fixture_rows():
     return Dataset.from_list(
         [
-            {"decision": "ACCEPT", "draft": "The parcel arrives on Tuesday.", "span": None, "fix": None, "risk": 0.1},
             {
-                "decision": "AUTO-FIX",
-                "draft": "The parcel arrive on Tuesday.",
-                "span": "arrive",
-                "fix": "arrives",
-                "risk": 0.9,
+                "draft": "The parcel arrives on Tuesday.",
+                "target": {"decision": "ACCEPT", "error_span": None, "proposed_fix": None, "risk_score": 0.1},
             },
             {
-                "decision": "HUMAN_LISTEN",
+                "draft": "The parcel arrive on Tuesday.",
+                "target": {
+                    "decision": "AUTO-FIX",
+                    "error_span": "arrive",
+                    "proposed_fix": "arrives",
+                    "risk_score": 0.9,
+                },
+            },
+            {
                 "draft": "The parcel arrives on Thursday.",
-                "span": "Thursday",
-                "fix": None,
-                "risk": 0.9,
+                "target": {
+                    "decision": "HUMAN_LISTEN",
+                    "error_span": "Thursday",
+                    "proposed_fix": None,
+                    "risk_score": 0.9,
+                },
             },
         ]
     )
 
 
 class AudioCollator:
-    def __init__(self, processor, audio):
+    def __init__(self, processor, read_audio, instruction=SMOKE_PROMPT):
         self.processor = processor
-        self.audio = audio
+        self.read_audio = read_audio
+        self.instruction = instruction
 
     def __call__(self, rows):
         prompts = []
         examples = []
         for row in rows:
-            messages = [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "audio"},
-                        {
-                            "type": "text",
-                            "text": "Audit the draft against the recording. Return one JSON object with "
-                            "decision, error_span, proposed_fix and risk_score. Draft: " + row["draft"],
-                        },
-                    ],
-                }
-            ]
-            target = json.dumps(
-                {
-                    "decision": row["decision"],
-                    "error_span": row["span"],
-                    "proposed_fix": row["fix"],
-                    "risk_score": row["risk"],
-                }
-            )
+            messages = audit_messages(row["draft"], self.instruction)
+            target = json.dumps(row["target"])
             assistant = {"role": "assistant", "content": target}
             prompts.append(
                 self.processor.apply_chat_template(
@@ -88,7 +81,7 @@ class AudioCollator:
                 self.processor.apply_chat_template([*messages, assistant], tokenize=False, enable_thinking=False)
             )
 
-        audio = [self.audio] * len(rows)
+        audio = [self.read_audio(row) for row in rows]
         batch = self.processor(
             text=examples, audio=audio, sampling_rate=SAMPLE_RATE, padding=True, return_tensors="pt"
         )
@@ -105,9 +98,13 @@ class AudioCollator:
                 raise ValueError("The assistant answer has no supervised tokens.")
             labels[index, :length] = -100
         if not (batch["input_ids"] == self.processor.audio_token_id).any(dim=1).all():
-            raise ValueError("A smoke-test example is missing audio tokens.")
+            raise ValueError("A training example is missing audio tokens.")
         batch["labels"] = labels
         return dict(batch)
+
+
+def audit_messages(draft, instruction):
+    return [{"role": "user", "content": [{"type": "audio"}, {"type": "text", "text": instruction + draft}]}]
 
 
 def read_audio(path):
@@ -144,7 +141,8 @@ def train(audio_path, output_dir):
     set_seed(42)
     processor = AutoProcessor.from_pretrained(MODEL, revision=REVISION)
     processor.tokenizer.padding_side = "right"
-    collator = AudioCollator(processor, read_audio(audio_path))
+    audio = read_audio(audio_path)
+    collator = AudioCollator(processor, lambda row: audio)
     dataset = fixture_rows()
     collator([dataset[0]])
     model = load_model()

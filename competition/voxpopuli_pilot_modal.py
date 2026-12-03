@@ -52,6 +52,12 @@ def review(offset, limit, split="train"):
 
 
 @app.local_entrypoint()
-def main(offset: int = 0, limit: int = 200, relabel: bool = False, split: str = "train"):
+def main(offset: int = 0, limit: int = 200, relabel: bool = False, split: str = "train", shard_size: int = 0):
+    if offset < 0 or limit < 1 or shard_size < 0:
+        raise ValueError("Expected a nonnegative offset and shard size and a positive limit.")
     task = review if relabel else transcribe
-    task.remote(offset, limit, split)
+    if shard_size == 0:
+        task.remote(offset, limit, split)
+        return
+    end = offset + limit
+    list(task.starmap((start, min(shard_size, end - start), split) for start in range(offset, end, shard_size)))

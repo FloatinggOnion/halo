@@ -1,0 +1,80 @@
+"""Verify the training-label shards and collect unreviewed natural fixes."""
+
+import argparse
+import json
+from collections import Counter
+from pathlib import Path
+
+from voxpopuli_baselines import read_rows
+from voxpopuli_labels import Label, verify_label
+
+
+def collect(manifest_path, shards, verdicts_path):
+    manifest, manifest_sha = read_rows(manifest_path)
+    verdicts = {}
+    if verdicts_path is not None:
+        reviews, _ = read_rows(verdicts_path)
+        verdicts = {row["audio_id"]: row["verdict"] for row in reviews}
+        if len(verdicts) != len(reviews) or set(verdicts.values()) - {"reference", "draft", "unclear"}:
+            raise ValueError("Listening verdicts must be unique and use reference, draft or unclear.")
+
+    seen = set()
+    counts = Counter()
+    auto_reviews = Counter()
+    candidates = []
+    model_ids = None
+    for shard in shards:
+        report = json.loads((shard / "report.json").read_text())
+        labels, _ = read_rows(shard / "labels.jsonl")
+        offset, count = report["offset"], report["clips"]
+        sources = manifest[offset : offset + count]
+        models = (report["whisper"], report["evidence"])
+        if report["train_manifest_sha256"] != manifest_sha or (model_ids is not None and model_ids != models):
+            raise ValueError(f"Manifest or ASR settings differ in {shard}.")
+        if offset < 0 or not count or len(sources) != count or len(labels) != count:
+            raise ValueError(f"Label count differs in {shard}.")
+        model_ids = models
+        for source, row in zip(sources, labels, strict=True):
+            clip = row["audio_id"]
+            if (
+                clip in seen
+                or any(source[key] != row[key] for key in ("audio_id", "audio", "audio_sha256"))
+                or source["raw_text"] != row["reference"]
+                or not row["audio"].startswith("audio/train/")
+            ):
+                raise ValueError(f"Duplicate or mismatched training clip: {clip}.")
+            seen.add(clip)
+            label = Label.model_validate(row["label"])
+            verify_label(label, row["draft"], row["reference"], standard_wer=label.wer)
+            counts[label.decision] += 1
+            if label.decision == "AUTO-FIX":
+                verdict = verdicts.get(clip, "pending")
+                auto_reviews[verdict] += 1
+                if verdict == "pending":
+                    candidates.append(row)
+
+    if not manifest or len(seen) != len(manifest) or verdicts.keys() - seen:
+        raise ValueError("Expected complete coverage of the training manifest and listening verdicts.")
+    summary = {
+        "clips": len(seen),
+        "train_manifest_sha256": manifest_sha,
+        "counts": dict(counts),
+        "natural_auto_fix_reviews": dict(auto_reviews),
+        "prior_listening_verdicts": dict(Counter(verdicts.values())),
+    }
+    return sorted(candidates, key=lambda row: row["audio_id"]), summary
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("shards", nargs="+", type=Path)
+    parser.add_argument("--verdicts", type=Path)
+    args = parser.parse_args()
+    candidates, report = collect(args.manifest, args.shards, args.verdicts)
+    args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / "candidates.jsonl").write_text(
+        "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in candidates)
+    )
+    (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n")

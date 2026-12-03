@@ -212,8 +212,27 @@ Train through Halo with audio before the draft in the rendered prompt where the 
 template preserves that order. Use the Phase 0 loss mask and start with LoRA at a learning rate
 of `1e-4` for up to two epochs. Score development checkpoints at half-epoch intervals.
 
-Gate. Before proceeding to GRPO, require at least 99% valid JSON and a recall gain of at least
-10 percentage points over untuned Transcribe on the same development clips.
+The CPU preflight reused the Phase 3 prompt on two real VoxPopuli training clips. The
+assistant-only loss mask retained 40 and 51 tokens. The native Nemotron template placed the
+audio after the draft, matching the baseline input order.
+[Modal preflight](https://modal.com/apps/floatinggonion/main/ap-VdLpC2WomNwZFKwkaYOH6M)
+
+The full training-label scan matched all 12,000 manifest clips. It returned 4,349 `ACCEPT`,
+7,639 `HUMAN_LISTEN`, and 12 provisional natural `AUTO-FIX` decisions. One of the proposed
+fixes already has an unclear listening verdict. The other 11 are in `candidates.jsonl`
+under `data/voxpopuli-en/phase2-pilot/train-review` on the pilot volume. Listen to those clips
+before using any of the 11 as training targets.
+[Modal labeling run](https://modal.com/apps/floatinggonion/main/ap-imCPSwy5A2elPq5yrZuDzr)
+
+```bash
+MODAL_PROFILE=floatinggonion MODAL_IMAGE_BUILDER_VERSION=2025.06 \
+  modal run --detach competition/voxpopuli_pilot_modal.py \
+  --offset 800 --limit 11200 --shard-size 1400
+```
+
+Gate. Before proceeding to GRPO, require at least 99% valid JSON and beat Whisper confidence
+at the same 10% review budget. On this development split, that means catching at least 131 of
+955 reference disagreements in the first 150 reviews. The maximum possible recall is 15.71%.
 
 ## Phase 5. GRPO
 
