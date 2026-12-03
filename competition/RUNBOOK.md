@@ -120,7 +120,9 @@ The Dec 3 listening queue contains 30 saved verdicts. The reviewer heard the ref
 all 20 counterfactuals. For the 10 natural near misses, the disputed word matched the draft in
 seven clips and the reference in three. These clips were selected for single-substitution
 disagreements. Keep the seven reference disagreements out of automatic correction targets.
-The training-data gate remains pending. The sole natural auto-fix still needs a saved listening verdict.
+The reviewer could not distinguish "principle" from "principles" on the sole natural auto-fix.
+Its listening verdict is `HUMAN_LISTEN`. The pilot has zero listening-confirmed automatic fixes,
+so the training-data gate remains pending.
 
 ## Phase 3. Baselines
 
