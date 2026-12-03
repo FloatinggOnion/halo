@@ -112,10 +112,15 @@ drafts and evidence on a CPU.
 
 The Dec 2 pilot returned 272 `ACCEPT`, 527 `HUMAN_LISTEN` and one `AUTO-FIX` on 800 training clips,
 with median normalized WER of 5.0%. The automated audit verified 20 counterfactuals, including
-13 number and seven place-name swaps. The training-data gate remains open because the pilot has
-only one auto-fix example and the listening audit is pending.
+13 number and seven place-name swaps.
 [ASR run](https://modal.com/apps/floatinggonion/main/ap-xMB6tQRq6dEi4YNZVluxbJ) ·
 [Label and span audit](https://modal.com/apps/floatinggonion/main/ap-vfMLXU0QZR95Gz8xSb5397)
+
+The Dec 3 listening queue contains 30 saved verdicts. The reviewer heard the reference word in
+all 20 counterfactuals. For the 10 natural near misses, the disputed word matched the draft in
+seven clips and the reference in three. These clips were selected for single-substitution
+disagreements. Keep the seven reference disagreements out of automatic correction targets.
+The training-data gate remains pending. The sole natural auto-fix still needs a saved listening verdict.
 
 ## Phase 3. Baselines
 
