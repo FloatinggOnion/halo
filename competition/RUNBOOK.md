@@ -302,6 +302,14 @@ checkpoint to final evaluation and report the GRPO result.
 
 ## Phase 6. Evaluation and submission
 
+For the natural VoxPopuli test comparison, freeze `checkpoint-2253`, its Phase 3 prompt, and
+the Whisper and Wav2Vec2 revisions used on development. Compare Whisper risk alone with
+Nemotron risk followed by Whisper risk. Define Whisper risk as negative mean token log
+probability. Rank higher scores first, give schema-invalid Nemotron audits a risk of `-1`,
+and use ascending clip ID for remaining ties. The primary endpoint is reference disagreements
+caught in the first 150 reviews of 1,500 clips. A positive normalized WER marks a reference
+disagreement. The Phase 4 gate still uses the original development ranking.
+
 Run the locked baselines and available trained checkpoints on the untouched test sets. Publish
 recall versus review-budget curves, paired counterfactual results, and per-language results.
 Include split sizes and uncertainty, along with calibration and the numerator and denominator of
