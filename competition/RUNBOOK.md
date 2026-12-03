@@ -268,6 +268,25 @@ Gate. Before proceeding to GRPO, require at least 99% valid JSON and beat Whispe
 at the same 10% review budget. On this development split, that means catching at least 131 of
 955 reference disagreements in the first 150 reviews. The maximum possible recall is 15.71%.
 
+The two-epoch run completed all 3,004 optimizer updates. Each of the four checkpoints
+produced valid JSON for all 1,500 development clips. The best checkpoint by the locked
+ranking was `checkpoint-2253` at 1.5 epochs. It caught 117 disagreements in the first
+150 reviews, reached 28.61% exact first-span F1, and proposed zero automatic fixes. The
+Phase 4 ranking gate remains unmet.
+
+| Epoch | Caught at 10% | Caught at 20% | Exact first-span F1 |
+| ---: | ---: | ---: | ---: |
+| 0.5 | 110 | 222 | 23.38% |
+| 1.0 | 109 | 221 | 26.99% |
+| 1.5 | 117 | 231 | 28.61% |
+| 2.0 | 113 | 226 | 28.16% |
+
+The valid audits used only the two training risk values, 0.1 and 0.9. At 1.5 epochs,
+1,184 clips tied at 0.9. An exploratory re-ranking of the saved development outputs used
+Whisper confidence to break that tie and caught 135 disagreements. The locked score above
+uses clip ID to break ties. The test split remains unopened.
+[Hugging Face SFT run](https://huggingface.co/jobs/FloatinggOnion/6b11377f219d723235d65577)
+
 ## Phase 5. GRPO
 
 Validate audio-conditioned rollouts and training before scaling. Halo 1.3.0's stock GRPO paths
