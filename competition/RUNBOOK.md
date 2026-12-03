@@ -243,6 +243,27 @@ and nonzero gradients. The saved LoRA adapter pins the same Nemotron base revisi
 zero-shot baseline. The pilot report and checkpoint are in `data/voxpopuli-en/phase4/pilot`.
 [Modal pilot](https://modal.com/apps/floatinggonion/main/ap-hN5LAS0E02DuSr4fg0nEBS)
 
+Phase 4 uses Hugging Face Jobs with the same Halo 1.3.0 Hopper image and H200 GPU type.
+The private bucket holds the training and development archives, code, and checkpoints.
+The Modal export preserves the prepared WAV files and the original manifests. Copy the
+archives from `data/voxpopuli-en/phase4/export` to `inputs/` in the bucket. Stage
+`transcribe_hf_run.sh`, `transcribe_sft.py`, `transcribe_smoke.py`, `transcribe_baseline.py`,
+`voxpopuli_pilot.py`, `voxpopuli_labels.py`, and `voxpopuli_baselines.py` under `code/`.
+
+```bash
+MODAL_PROFILE=floatinggonion modal run --detach competition/transcribe_hf_export.py
+hf jobs run --detach --name halo-transcribe-sft --flavor h200 --timeout 24h --attempts 1 \
+  -v hf://buckets/FloatinggOnion/halo-transcribe-phase4:/bucket \
+  public.ecr.aws/whitecircle/halo:hopper-1.3.0 -- bash /bucket/code/transcribe_hf_run.sh train
+```
+
+The job saves four half-epoch checkpoints under `runs/sft` and scores them on the same
+1,500 development clips under `runs/eval`. The H200 startup pilot repeated the three
+training steps and saved an adapter to the bucket. The evaluation pilot loaded that adapter
+and generated outputs for two development clips.
+[Training pilot](https://huggingface.co/jobs/FloatinggOnion/6b113264219d723235d645d7) ·
+[Evaluation pilot](https://huggingface.co/jobs/FloatinggOnion/6b1136b2219d723235d65273)
+
 Gate. Before proceeding to GRPO, require at least 99% valid JSON and beat Whisper confidence
 at the same 10% review budget. On this development split, that means catching at least 131 of
 955 reference disagreements in the first 150 reviews. The maximum possible recall is 15.71%.

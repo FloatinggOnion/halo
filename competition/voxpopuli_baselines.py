@@ -1,4 +1,4 @@
-"""Score Phase 3 baselines against the same VoxPopuli development labels."""
+"""Score baselines and trained adapters against the same VoxPopuli development labels."""
 
 import argparse
 import hashlib
@@ -16,6 +16,7 @@ from voxpopuli_labels import supports_context, tokens
 
 SEED = 42
 BUDGETS = (10, 20)
+SFT_MINIMUM_JSON_VALID_RATE = 0.99
 
 
 class Audit(BaseModel):
@@ -186,9 +187,25 @@ def run(manifest_path, labels_path, shards):
     random_scores = {clip: rng.random() for clip in sorted(by_clip)}
     random_metrics = rank_metrics(random_scores, positives)
     confidence_metrics = rank_metrics(confidence, positives)
-    beats_random = confidence_metrics["recall_at_10pct"]["caught"] > random_metrics["recall_at_10pct"]["caught"]
+    whisper_caught = confidence_metrics["recall_at_10pct"]["caught"]
+    transcribe_metrics = score_audits(generated, by_clip, positives)
+    gate = "PASS" if whisper_caught > random_metrics["recall_at_10pct"]["caught"] else "REVIEW_REQUIRED"
+    if "adapter_sha256" in metadata:
+        sufficient_json = transcribe_metrics["json_valid_rate"] >= SFT_MINIMUM_JSON_VALID_RATE
+        beats_whisper = transcribe_metrics["recall_at_10pct"]["caught"] > whisper_caught
+        gate = "PASS" if sufficient_json and beats_whisper else "REVIEW_REQUIRED"
+        auditor_results = {
+            "tuned_transcribe": transcribe_metrics,
+            "sft_gate": {
+                "status": gate,
+                "minimum_json_valid_rate": SFT_MINIMUM_JSON_VALID_RATE,
+                "minimum_caught_at_10pct": whisper_caught + 1,
+            },
+        }
+    else:
+        auditor_results = {"untuned_transcribe": transcribe_metrics}
     return {
-        "gate": "PASS" if beats_random else "REVIEW_REQUIRED",
+        "gate": gate,
         "clips": len(by_clip),
         "reference_disagreements": len(positives),
         "random_seed": SEED,
@@ -196,7 +213,7 @@ def run(manifest_path, labels_path, shards):
         "generation": metadata,
         "random": random_metrics,
         "whisper_confidence": confidence_metrics,
-        "untuned_transcribe": score_audits(generated, by_clip, positives),
+        **auditor_results,
     }
 
 

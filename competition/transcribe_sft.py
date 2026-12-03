@@ -55,6 +55,10 @@ class HalfEpochCheckpoints(TrainerCallback):
             self.next_epoch += 0.5
         return control
 
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        if logs and any(key in logs and not math.isfinite(logs[key]) for key in ("loss", "grad_norm")):
+            raise RuntimeError(f"Non-finite training metrics at step {state.global_step}: {logs}.")
+
 
 def run(corpus, targets_path, output, preflight, pilot=False):
     rows = load_targets(corpus, targets_path)
@@ -114,8 +118,8 @@ def run(corpus, targets_path, output, preflight, pilot=False):
         callbacks=[] if pilot else [HalfEpochCheckpoints()],
     )
     trainer.train()
+    steps = [item for item in trainer.state.log_history if "loss" in item]
     if pilot:
-        steps = [item for item in trainer.state.log_history if "loss" in item]
         if len(steps) != len(rows) or not all(
             math.isfinite(item["loss"]) and math.isfinite(item["grad_norm"]) and item["grad_norm"] > 0
             for item in steps
@@ -128,8 +132,18 @@ def run(corpus, targets_path, output, preflight, pilot=False):
         if adapter_config["revision"] != REVISION:
             raise RuntimeError("The saved adapter does not pin the expected base revision.")
         result = {"pilot": "PASS", "steps": steps, "adapter": str(adapter)}
-        (output / "report.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
-        sys.stdout.write(json.dumps(result) + "\n")
+    else:
+        checkpoints = sorted(output.glob("checkpoint-*"), key=lambda path: int(path.name.rsplit("-", 1)[1]))
+        if len(checkpoints) != 4 or not all((path / "adapter_model.safetensors").is_file() for path in checkpoints):
+            raise RuntimeError(f"Expected four half-epoch adapter checkpoints, found {checkpoints}.")
+        result = {
+            "training": "COMPLETE",
+            "examples": len(rows),
+            "steps": trainer.state.global_step,
+            "checkpoints": [path.name for path in checkpoints],
+        }
+    (output / "report.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+    sys.stdout.write(json.dumps(result) + "\n")
 
 
 if __name__ == "__main__":

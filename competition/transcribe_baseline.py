@@ -1,4 +1,4 @@
-"""Generate zero-shot Nemotron Transcribe audits for saved VoxPopuli drafts."""
+"""Generate Nemotron Transcribe audits for saved VoxPopuli drafts."""
 
 import argparse
 import hashlib
@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import torch
+from peft import PeftModel
 from transcribe_smoke import MODEL, REVISION, audit_messages, load_model
 from transformers import AutoProcessor
 from transformers.utils import logging as transformers_logging
@@ -50,7 +51,7 @@ def generate_batch(processor, model, corpus, rows):
     )
 
 
-def run(corpus, source, output, offset, limit, batch_size):
+def run(corpus, source, output, offset, limit, batch_size, adapter=None):
     transformers_logging.set_verbosity_warning()
     labels = source.read_bytes()
     labels_sha = hashlib.sha256(labels).hexdigest()
@@ -60,7 +61,21 @@ def run(corpus, source, output, offset, limit, batch_size):
     prompt_sha = hashlib.sha256(PROMPT.encode()).hexdigest()
     processor = AutoProcessor.from_pretrained(MODEL, revision=REVISION)
     processor.tokenizer.padding_side = "left"
-    model = load_model().eval()
+    adapter_metadata = {}
+    if adapter is not None:
+        config_bytes = (adapter / "adapter_config.json").read_bytes()
+        config = json.loads(config_bytes)
+        if config.get("base_model_name_or_path") != MODEL or config.get("revision") != REVISION:
+            raise ValueError("The adapter must name the pinned Nemotron Transcribe base and revision.")
+        with (adapter / "adapter_model.safetensors").open("rb") as weights:
+            adapter_metadata = {
+                "adapter_sha256": hashlib.file_digest(weights, "sha256").hexdigest(),
+                "adapter_config_sha256": hashlib.sha256(config_bytes).hexdigest(),
+            }
+    model = load_model()
+    if adapter is not None:
+        model = PeftModel.from_pretrained(model, str(adapter))
+    model.eval()
     results = []
     for first in range(0, limit, batch_size):
         batch = rows[first : first + batch_size]
@@ -82,6 +97,7 @@ def run(corpus, source, output, offset, limit, batch_size):
         "batch_size": batch_size,
         "max_new_tokens": MAX_NEW_TOKENS,
         "gpu": torch.cuda.get_device_name(),
+        **adapter_metadata,
     }
     write_text(output / "generation.json", json.dumps(metadata, indent=2) + "\n")
 
@@ -94,7 +110,8 @@ if __name__ == "__main__":
     parser.add_argument("--offset", type=int, required=True)
     parser.add_argument("--limit", type=int, required=True)
     parser.add_argument("--batch-size", type=int, required=True)
+    parser.add_argument("--adapter", type=Path, help="Path to a saved LoRA checkpoint directory.")
     args = parser.parse_args()
     if args.offset < 0 or min(args.limit, args.batch_size) < 1:
         parser.error("Expected nonnegative offset and positive limit and batch size.")
-    run(args.corpus, args.source, args.output, args.offset, args.limit, args.batch_size)
+    run(args.corpus, args.source, args.output, args.offset, args.limit, args.batch_size, args.adapter)
