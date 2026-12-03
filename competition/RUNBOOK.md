@@ -124,6 +124,20 @@ The reviewer could not distinguish "principle" from "principles" on the sole nat
 Its listening verdict is `HUMAN_LISTEN`. The pilot has zero listening-confirmed automatic fixes,
 so the training-data gate remains pending.
 
+The controlled check recovered the exact reference word for all 30 seeded inflection edits
+across 18 distinct target words. All 30 protected changes stayed `HUMAN_LISTEN`: 13 numbers,
+seven place names and 10 negations. The original audio, reference and independent transcript
+were retained for every clip. These results measure behavior on seeded edits. Precision on
+natural automatic fixes still needs to be measured.
+
+The `controlled/` subdirectory of the pilot volume directory holds `controlled.jsonl` and
+`report.json`. To regenerate them locally, download the pilot's `labels.jsonl` and
+`counterfactual-audit.jsonl` into the same directory.
+
+```bash
+python competition/voxpopuli_autofix.py <pilot-dir> <output-dir>
+```
+
 ## Phase 3. Baselines
 
 Evaluate seeded random ranking, ASR confidence ranking, and untuned Transcribe on the same
