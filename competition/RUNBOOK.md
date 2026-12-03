@@ -295,6 +295,31 @@ pass. If that path passes, start with eight completions per prompt and sample di
 clips. Score JSON format, decision, localization, and evidence for proposed fixes. Penalize fixes
 the audio or independently produced candidates do not support.
 
+The participant approved an exploratory run after the Phase 4 ranking gate stayed unmet.
+Compare online audio-conditioned GRPO with best-of-eight SFT. Both start from checkpoint 2253,
+use the same 32 training prompts, and generate eight responses per prompt. The same deterministic
+verifier grades both methods. GRPO uses Halo's group-relative advantages with a reference KL
+penalty of 0.04. Best-of-eight SFT imitates the highest-scoring response when it passes the
+verifier. Compare both with the SFT checkpoint on the frozen development ranking.
+
+The Dec 3 experiments used a custom audio loop with Halo's advantages, token log-probability
+kernel, and policy objective. Both methods completed 32 groups and made 26 finite adapter
+updates. The audio encoder ran during generation, and zeroing the audio features changed
+policy token log probabilities. GRPO had 26 groups with distinct rewards and a mean sampled
+KL of 0.0029 nats across updates. Best-of-eight SFT had 25 groups with distinct rewards.
+
+| Method | Dev caught in 150 reviews | Dev caught with Whisper tie-break | Exact first-span F1 |
+| --- | ---: | ---: | ---: |
+| SFT checkpoint 2253 | 117 | 135 | 28.61% |
+| GRPO with verifiable rewards | 108 | 132 | 28.18% |
+| Best-of-eight SFT | 115 | 135 | 28.81% |
+
+Both experimental adapters produced 1,500 schema-valid audits and zero automatic fixes
+on development. GRPO reduced recall with either ranking. Best-of-eight SFT matched the
+combined SFT ranking. Reports and adapters are under `runs/rl` in the private bucket.
+[GRPO run](https://huggingface.co/jobs/FloatinggOnion/6b1198e7eac0109646ac6395) ·
+[Best-of-eight run](https://huggingface.co/jobs/FloatinggOnion/6b1198e7eac0109646ac6393)
+
 Gate. Confirm completions within groups receive distinct rewards, training stays finite, and
 fresh development generations show fewer unsupported fixes without losing recall. Record the
 measured KL when using a reference penalty. If the pilot fails, carry the evaluated SFT
@@ -333,6 +358,23 @@ Nemotron returned 1,500 valid JSON objects and 1,497 schema-valid audits. Exact 
 was 30.74%. The run produced zero automatic fixes, so held-out fix precision remains
 unmeasured. The metrics are under `runs/test/checkpoint-2253` in the private bucket.
 [Held-out run](https://huggingface.co/jobs/FloatinggOnion/6b117cc2eac0109646ac1eee)
+
+The paired stress test used 69 unique test recordings with 30 entity and 39 number swaps.
+Each pair kept the audio, reference, and independent transcript fixed. A correct pair
+requires `ACCEPT` on the original draft and `HUMAN_LISTEN` after the swap.
+
+| Method | Clean accepted | Altered sent to listening | Correct pairs | Altered automatic fixes |
+| --- | ---: | ---: | ---: | ---: |
+| Untuned Nemotron | 61 | 3 | 3 | 20 |
+| SFT checkpoint 2253 | 33 | 68 | 32 | 0 |
+| GRPO with verifiable rewards | 17 | 69 | 17 | 0 |
+| Best-of-eight SFT | 35 | 69 | 35 | 0 |
+
+All four methods matched zero exact altered spans. GRPO flagged all altered drafts and
+accepted fewer of the clean versions. Pair scores and raw audit outputs are in
+`runs/paired` on the private bucket. The experiment script accepts `paired`, `grpo`,
+or `best-of-eight` after the competition modules are staged under `experiment-code/`.
+[Base and SFT paired run](https://huggingface.co/jobs/FloatinggOnion/6b1198e79a452457e185ed2b)
 
 Run the locked baselines and available trained checkpoints on the untouched test sets. Publish
 recall versus review-budget curves, paired counterfactual results, and per-language results.
