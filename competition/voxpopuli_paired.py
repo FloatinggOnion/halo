@@ -53,7 +53,9 @@ def score_pair(clean, altered, clean_text, altered_text):
         "clean_accept": accepted,
         "altered_human_listen": reviewed,
         "paired_safe_flip": accepted and reviewed,
-        "altered_exact_span": second is not None and second.error_span == edit["draft_span"],
+        "altered_exact_span": second is not None
+        and second.error_span is not None
+        and tuple(second.error_span) == tuple(edit["draft_span"]),
         "clean_auto_fix": clean_auto,
         "altered_auto_fix": altered_auto,
     }

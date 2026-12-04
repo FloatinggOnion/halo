@@ -325,6 +325,47 @@ fresh development generations show fewer unsupported fixes without losing recall
 measured KL when using a reference penalty. If the pilot fails, carry the evaluated SFT
 checkpoint to final evaluation and report the GRPO result.
 
+### Corrected verifier and mixed-success comparison
+
+The second comparison ran 128 prompts per seed on one H200 per method and seed. All six jobs
+finished in 16 to 18 minutes. The verifier now gives localization and risk credit only after the
+correct decision, uses the SFT risk target, and records decision correctness separately from full
+correctness. Full correctness also requires the exact target span where one exists. GRPO updates
+only groups containing one fully correct response and one response that is not fully correct.
+Best-of-eight still imitates the highest-scoring response with the correct decision, but no longer
+runs the unused reference forward. Prompt identity is `(audio_id, draft)`, paired span scoring
+normalizes lists and tuples, and training review rebuilds the label and Whisper-normalized WER.
+
+The 128 selected examples contain 51 `ACCEPT`, 71 `HUMAN_LISTEN`, and six `AUTO-FIX` targets.
+All 20 protected controls are present. Best-of-eight updated every protected group in every seed.
+GRPO updated only natural groups because no protected group had mixed full success. Neither
+method updated an `AUTO-FIX` group. Raw development catches and pair counts below were
+recomputed from the saved outputs. The test-derived paired slice was reused for development
+comparison and is not held-out evidence.
+
+| Method | Seed | Updates | Mixed full-success groups | Dev caught | Dev with Whisper tie-break | Exact first-span F1 | Clean accepted | Altered sent to listening | Correct pairs | Exact altered spans |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Best-of-eight | 42 | 120 | 61 | 120 | 135 | 30.92% | 45 | 67 | 43 | 0 |
+| Best-of-eight | 43 | 117 | 66 | 126 | 136 | 31.74% | 50 | 64 | 45 | 0 |
+| Best-of-eight | 44 | 120 | 60 | 124 | 135 | 31.35% | 49 | 65 | 45 | 0 |
+| GRPO | 42 | 52 | 52 | 134 | 142 | 28.18% | 59 | 40 | 30 | 0 |
+| GRPO | 43 | 58 | 58 | 125 | 137 | 31.77% | 51 | 64 | 46 | 0 |
+| GRPO | 44 | 51 | 51 | 131 | 142 | 29.08% | 61 | 47 | 39 | 0 |
+
+Mean sampled GRPO KL was 0.00633, 0.00334, and 0.00615 nats for seeds 42, 43, and 44.
+Best-of-eight gained 11, 13, and 13 net correct pairs over checkpoint 2253. GRPO's range was
+-2 to +14. Exact altered localization stayed at zero, so the next stage needs direct localization
+supervision rather than more RL alone. All six adapters produced zero development automatic fixes,
+leaving fix precision unmeasured. None has an untouched held-out evaluation. Reports, raw
+generations, adapters, and pair outputs are under `runs/rl-v2` in the private bucket.
+
+[Best-of-eight seed 42](https://huggingface.co/jobs/FloatinggOnion/6b11bc7beac0109646ac8bc6) ·
+[seed 43](https://huggingface.co/jobs/FloatinggOnion/6b11bc7deac0109646ac8bcb) ·
+[seed 44](https://huggingface.co/jobs/FloatinggOnion/6b11bc7eeac0109646ac8bcf) ·
+[GRPO seed 42](https://huggingface.co/jobs/FloatinggOnion/6b11bc7feac0109646ac8bd4) ·
+[seed 43](https://huggingface.co/jobs/FloatinggOnion/6b11bc81eac0109646ac8bd7) ·
+[seed 44](https://huggingface.co/jobs/FloatinggOnion/6b11bc829a452457e1861118)
+
 ## Phase 6. Evaluation and submission
 
 For the natural VoxPopuli test comparison, freeze `checkpoint-2253`, its Phase 3 prompt, and

@@ -233,6 +233,6 @@ def counterfactual(row, kind):
             "whisper_mean_token_logprob": None,
             "whisper_normalized_text_match": None,
             "normalization_equivalent_raw_edits": None,
-            "label": label.model_dump(),
+            "label": label.model_dump(mode="json"),
         }
     return None

@@ -5,11 +5,25 @@ import json
 from collections import Counter
 from pathlib import Path
 
+from transformers import WhisperProcessor
 from voxpopuli_baselines import parse_audit, read_rows
-from voxpopuli_labels import Label, counterfactual, verify_label
+from voxpopuli_labels import Label, counterfactual, label_draft, normalized_wer, verify_label
+from voxpopuli_pilot import WHISPER, normalize_text
+
+
+def verify_training_label(row, processor):
+    standard_wer = normalized_wer(
+        normalize_text(processor, row["draft"]), normalize_text(processor, row["reference"])
+    )
+    expected = label_draft(row["draft"], row["reference"], row["evidence"], standard_wer=standard_wer)
+    label = Label.model_validate(row["label"])
+    if label != expected:
+        raise ValueError(f"The stored label does not match its draft, reference and evidence: {row['audio_id']}.")
+    verify_label(label, row["draft"], row["reference"], standard_wer=standard_wer)
 
 
 def collect(manifest_path, shards, verdicts_path):
+    processor = WhisperProcessor.from_pretrained(*WHISPER)
     manifest, manifest_sha = read_rows(manifest_path)
     verdicts = {}
     if verdicts_path is not None:
@@ -44,8 +58,8 @@ def collect(manifest_path, shards, verdicts_path):
             ):
                 raise ValueError(f"Duplicate or mismatched training clip: {clip}.")
             by_id[clip] = row
+            verify_training_label(row, processor)
             label = Label.model_validate(row["label"])
-            verify_label(label, row["draft"], row["reference"], standard_wer=label.wer)
             counts[label.decision] += 1
             if label.decision == "AUTO-FIX":
                 verdict = verdicts.get(clip, "pending")
@@ -88,6 +102,7 @@ def training_target(row, verdict=None):
 
 
 def supervised_targets(rows, verdicts, controls_path):
+    processor = WhisperProcessor.from_pretrained(*WHISPER)
     targets = [training_target(row, verdicts.get(clip)) for clip, row in rows.items() if verdicts.get(clip) != "draft"]
     controls, digest = read_rows(controls_path)
     verified = set()
@@ -104,8 +119,7 @@ def supervised_targets(rows, verdicts, controls_path):
             or control["label"]["decision"] != "HUMAN_LISTEN"
         ):
             raise ValueError(f"Unexpected protected training control: {clip}.")
-        label = Label.model_validate(control["label"])
-        verify_label(label, control["draft"], control["reference"], standard_wer=label.wer)
+        verify_training_label(control, processor)
         targets.append({**training_target(control, "reference"), "source": "protected_counterfactual"})
         verified.add(clip)
     return targets, digest

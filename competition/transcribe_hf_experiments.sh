@@ -3,7 +3,7 @@
 set -euo pipefail
 
 bucket=/bucket
-code="$bucket/experiment-code"
+code="$bucket/experiment-code-v2"
 runs="$bucket/runs"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
@@ -21,14 +21,17 @@ case "$method" in
     python "$code/voxpopuli_paired.py" "$scratch" "$labels" "$runs/paired/sft" --adapter "$runs/sft/checkpoint-2253"
     ;;
   grpo|best-of-eight)
-    output="$runs/rl/$method"
+    seed="${2:-42}"
+    groups="${3:-32}"
+    suite="${4:-rl-v2}"
+    output="$runs/$suite/$method/seed-$seed"
     if [[ -e "$output/report.json" ]]; then
       echo "This method already has a training report." >&2
       exit 1
     fi
     tar -xzf "$bucket/inputs/train.tar.gz" -C "$scratch"
     python "$code/transcribe_rl.py" "$scratch" "$scratch/phase4/targets/targets.jsonl" \
-      "$runs/sft/checkpoint-2253" "$output" --method "$method" --groups 32
+      "$runs/sft/checkpoint-2253" "$output" --method "$method" --groups "$groups" --seed "$seed"
     tar -xzf "$bucket/inputs/dev.tar.gz" -C "$scratch"
     labels="$scratch/phase2-dev/0-1500/labels.jsonl"
     python "$code/transcribe_baseline.py" "$scratch" "$labels" "$output/dev" \
@@ -36,7 +39,7 @@ case "$method" in
     python "$code/voxpopuli_rl_eval.py" "$scratch/dev.jsonl" "$labels" "$output/dev" "$output/dev/metrics.json"
     tar -xzf "$bucket/inputs/test.tar.gz" -C "$scratch"
     python "$code/voxpopuli_paired.py" "$scratch" "$runs/test/labels/labels.jsonl" \
-      "$runs/paired/$method" --adapter "$output/adapter"
+      "$output/paired" --adapter "$output/adapter"
     ;;
   *)
     echo "Use paired, grpo, or best-of-eight." >&2

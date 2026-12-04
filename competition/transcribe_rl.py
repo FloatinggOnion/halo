@@ -5,12 +5,13 @@ import hashlib
 import json
 import math
 import sys
+from collections import Counter
 from pathlib import Path
 
 import torch
 from peft import PeftModel
 from transcribe_baseline import MAX_NEW_TOKENS, PROMPT
-from transcribe_rewards import score_reply, select_prompts
+from transcribe_rewards import grade_reply, has_group_learning_signal, select_prompts
 from transcribe_sft import load_targets
 from transcribe_smoke import MODEL, REVISION, audit_messages, load_model
 from transformers import AutoProcessor, set_seed
@@ -23,7 +24,6 @@ from halo.trainers.grpo.objective.offline_loss import offline_token_objective
 
 GROUP_SIZE = 8
 MICROBATCH = 2
-SEED = 42
 BETA = 0.04
 LEARNING_RATE = 1e-5
 
@@ -90,15 +90,17 @@ def measure_audio_effect(model, inputs, completion, mask):
     return gap
 
 
-def update_group(model, optimizer, trainable, inputs, tokens, mask, rewards, method):
+def update_group(model, optimizer, trainable, inputs, tokens, mask, grades, method):
+    rewards = [grade.reward for grade in grades]
+    if not has_group_learning_signal(grades, method) or (method == "grpo" and len(set(rewards)) == 1):
+        return None
     reward_tensor = torch.tensor(rewards, device=model.device)
     best = int(reward_tensor.argmax().item())
-    if method == "best-of-eight" and rewards[best] < 1.0:
-        return None
-    if method == "grpo" and len(set(rewards)) == 1:
-        return None
-
-    advantages = group_relative_advantages(reward_tensor, GROUP_SIZE, scale_rewards="group")
+    advantages = (
+        group_relative_advantages(reward_tensor, GROUP_SIZE, scale_rewards="group")
+        if method == "grpo"
+        else None
+    )
     optimizer.zero_grad(set_to_none=True)
     measures = {"loss": 0.0, "mean_kl": 0.0}
     windows = (
@@ -109,21 +111,22 @@ def update_group(model, optimizer, trainable, inputs, tokens, mask, rewards, met
     for window in windows:
         batch = {name: tensor[window] for name, tensor in inputs.items()}
         completion, valid = tokens[window], mask[window]
-        model.set_adapter("reference", inference_mode=True)
-        with torch.no_grad():
-            reference = completion_logps(model, batch, completion, valid)
-        model.set_adapter("default")
-        policy = completion_logps(model, batch, completion, valid)
-        objective, values = offline_token_objective(
-            policy,
-            policy,
-            advantages[window],
-            policy_gradient_formulation="reinforce",
-            beta=BETA,
-            ref_logps=reference,
-            ref_logps_unclamped=reference,
-        )
         if method == "grpo":
+            model.set_adapter("reference", inference_mode=True)
+            with torch.no_grad():
+                reference = completion_logps(model, batch, completion, valid)
+            model.set_adapter("default")
+        policy = completion_logps(model, batch, completion, valid)
+        if method == "grpo":
+            objective, values = offline_token_objective(
+                policy,
+                policy,
+                advantages[window],
+                policy_gradient_formulation="reinforce",
+                beta=BETA,
+                ref_logps=reference,
+                ref_logps_unclamped=reference,
+            )
             # Each fresh group gets one on-policy step, so no stale policy ratio is needed.
             loss = mean_per_reply(objective, valid).sum() / GROUP_SIZE
         else:
@@ -132,7 +135,8 @@ def update_group(model, optimizer, trainable, inputs, tokens, mask, rewards, met
             raise RuntimeError("The audio policy loss is non-finite.")
         loss.backward()
         measures["loss"] += loss.item()
-        measures["mean_kl"] += mean_per_reply(values["kl"].detach(), valid).mean().item() / len(windows)
+        if method == "grpo":
+            measures["mean_kl"] += mean_per_reply(values["kl"].detach(), valid).mean().item() / len(windows)
     grad = torch.nn.utils.clip_grad_norm_(trainable, 1.0, error_if_nonfinite=True).item()
     if grad <= 0:
         raise RuntimeError("The audio policy received no adapter gradient.")
@@ -140,12 +144,12 @@ def update_group(model, optimizer, trainable, inputs, tokens, mask, rewards, met
     return {**measures, "grad_norm": grad}
 
 
-def run(corpus, targets, adapter, output, method, groups):
+def run(corpus, targets, adapter, output, method, groups, seed):
     transformers_logging.set_verbosity_warning()
-    set_seed(SEED)
+    set_seed(seed)
     if json.loads((adapter / "adapter_config.json").read_text())["revision"] != REVISION:
         raise ValueError("The initialization adapter must pin the experiment's Nemotron revision.")
-    rows = select_prompts(load_targets(corpus, targets), groups, seed=SEED)
+    rows = select_prompts(load_targets(corpus, targets), groups, seed=seed)
     processor = AutoProcessor.from_pretrained(MODEL, revision=REVISION)
     processor.tokenizer.padding_side = "left"
     model = PeftModel.from_pretrained(load_model(), str(adapter), is_trainable=True).eval()
@@ -162,15 +166,28 @@ def run(corpus, targets, adapter, output, method, groups):
         inputs, tokens, mask, replies = rollouts(processor, model, corpus, row)
         if audio_effect is None:
             audio_effect = measure_audio_effect(model, inputs, tokens, mask)
-        rewards = [score_reply(reply, row) for reply in replies]
-        update = update_group(model, optimizer, trainable, inputs, tokens, mask, rewards, method)
-        record = {"group": index, "clip": row["audio_id"], "rewards": rewards, "update": update}
+        grades = [grade_reply(reply, row) for reply in replies]
+        update = update_group(model, optimizer, trainable, inputs, tokens, mask, grades, method)
+        record = {
+            "group": index,
+            "clip": row["audio_id"],
+            "source": row["source"],
+            "target_decision": row["target"]["decision"],
+            "rewards": [grade.reward for grade in grades],
+            "decision_correct": [grade.decision_correct for grade in grades],
+            "fully_correct": [grade.fully_correct for grade in grades],
+            "update": update,
+        }
         records.append(record)
         sys.stdout.write(json.dumps(record, allow_nan=False) + "\n")
         sys.stdout.flush()
 
     different_rewards = sum(len(set(record["rewards"])) > 1 for record in records)
-    updated_groups = sum(record["update"] is not None for record in records)
+    updated_records = [record for record in records if record["update"] is not None]
+    updated_groups = len(updated_records)
+    mixed_success = sum(
+        any(record["fully_correct"]) and not all(record["fully_correct"]) for record in records
+    )
     if not different_rewards or not updated_groups:
         raise RuntimeError("The pilot produced no reward diversity or trainable updates.")
     if all(torch.equal(param.detach(), before) for param, before in zip(trainable, initial, strict=True)):
@@ -184,11 +201,16 @@ def run(corpus, targets, adapter, output, method, groups):
         "initial_adapter_sha256": initialization,
         "groups": len(records),
         "completions_per_group": GROUP_SIZE,
-        "seed": SEED,
+        "seed": seed,
         "learning_rate": LEARNING_RATE,
         "kl_coefficient": BETA if method == "grpo" else 0.0,
         "groups_with_distinct_rewards": different_rewards,
+        "groups_with_mixed_full_success": mixed_success,
         "updated_groups": updated_groups,
+        "selected_by_source": dict(Counter(row["source"] for row in rows)),
+        "selected_by_decision": dict(Counter(row["target"]["decision"] for row in rows)),
+        "updated_by_source": dict(Counter(record["source"] for record in updated_records)),
+        "updated_by_decision": dict(Counter(record["target_decision"] for record in updated_records)),
         "rollout_audio_encoder_verified": True,
         "max_policy_logprob_change_with_zeroed_audio": audio_effect,
         "records": records,
@@ -204,5 +226,6 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--method", choices=("grpo", "best-of-eight"), required=True)
     parser.add_argument("--groups", type=int, required=True)
+    parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
-    run(args.corpus, args.targets, args.adapter, args.output, args.method, args.groups)
+    run(args.corpus, args.targets, args.adapter, args.output, args.method, args.groups, args.seed)

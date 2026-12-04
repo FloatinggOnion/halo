@@ -1,17 +1,25 @@
 """Grade auditor replies using the existing reviewed training targets."""
 
 import random
+from dataclasses import dataclass
 from itertools import zip_longest
 
 from voxpopuli_baselines import parse_audit
 from voxpopuli_labels import tokens
 
 
-def score_reply(raw, row):
+@dataclass(frozen=True)
+class ReplyGrade:
+    reward: float
+    decision_correct: bool
+    fully_correct: bool
+
+
+def grade_reply(raw, row):
     target = row["target"]
     _, auto, audit = parse_audit(raw, row["draft"])
     if audit is None:
-        return -2.0
+        return ReplyGrade(-2.0, False, False)
     if auto and (
         row.get("listening_verdict") != "reference"
         or target["proposed_fix"] is None
@@ -19,19 +27,30 @@ def score_reply(raw, row):
         or [word.normalized for word in tokens(audit.proposed_fix)]
         != [word.normalized for word in tokens(target["proposed_fix"])]
     ):
-        return -1.5
+        return ReplyGrade(-1.5, False, False)
     erroneous = target["decision"] != "ACCEPT"
-    if audit.decision == target["decision"]:
-        reward = 1.0
-    elif erroneous and audit.decision == "ACCEPT":
-        reward = -0.8
-    elif not erroneous and audit.decision == "HUMAN_LISTEN":
-        reward = -0.3
-    else:
-        reward = 0.0
-    if erroneous and target["error_span"] is not None and audit.error_span == target["error_span"]:
-        reward += 0.5
-    return reward + 0.3 * (1 - (audit.risk_score - float(erroneous)) ** 2)
+    if audit.decision != target["decision"]:
+        if erroneous and audit.decision == "ACCEPT":
+            reward = -0.8
+        elif not erroneous and audit.decision == "HUMAN_LISTEN":
+            reward = -0.3
+        else:
+            reward = 0.0
+        return ReplyGrade(reward, False, False)
+
+    exact_span = target["error_span"] is None or audit.error_span == target["error_span"]
+    reward = 1.0 + (0.5 if target["error_span"] is not None and exact_span else 0.0)
+    reward += 0.3 * (1 - (audit.risk_score - target["risk_score"]) ** 2)
+    return ReplyGrade(reward, True, exact_span)
+
+
+def has_group_learning_signal(grades, method):
+    if method == "best-of-eight":
+        return any(grade.decision_correct for grade in grades)
+    if method == "grpo":
+        complete = [grade.fully_correct for grade in grades]
+        return any(complete) and not all(complete)
+    raise ValueError(f"Unsupported training method: {method}.")
 
 
 def select_prompts(rows, limit, seed=42):
@@ -50,9 +69,12 @@ def select_prompts(rows, limit, seed=42):
     seen, selection = set(), []
     for round_rows in zip_longest(*cohorts.values()):
         for row in round_rows:
-            if row is not None and row["audio_id"] not in seen:
-                seen.add(row["audio_id"])
+            if row is None:
+                continue
+            key = (row["audio_id"], row["draft"])
+            if key not in seen:
+                seen.add(key)
                 selection.append(row)
                 if len(selection) == limit:
                     return selection
-    raise ValueError(f"Expected {limit} unique training clips, found {len(selection)}.")
+    raise ValueError(f"Expected {limit} unique training examples, found {len(selection)}.")
