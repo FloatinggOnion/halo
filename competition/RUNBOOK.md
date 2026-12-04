@@ -366,6 +366,52 @@ generations, adapters, and pair outputs are under `runs/rl-v2` in the private bu
 [seed 43](https://huggingface.co/jobs/FloatinggOnion/6b11bc81eac0109646ac8bd7) ·
 [seed 44](https://huggingface.co/jobs/FloatinggOnion/6b11bc829a452457e1861118)
 
+### Expanded data and wider adapters (v3)
+
+The third stage added a `draft_text` field that must equal the raw draft slice, 200 varied
+protected pairs, 200 machine-verified minor-suffix fixes and 200 hard-clean controls, for
+12,409 targets. It trained four LoRA variants from the base on that data (two epochs,
+microbatch 2, accumulation 4) and then ran best-of-eight RFT for 128 groups per seed.
+Variants: `q8` (six q projections), `qkvo16` (24 attention projections), `shared16`
+(attention plus 46 shared-expert projections), `audio16` (shared plus the projector and the
+last two ASR attention layers). Development results, three seeds each:
+
+| Variant | Seed | Dev caught | + Whisper tie | Span F1 | Clean | Altered | Pairs | Exact spans |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| q8 | 42 | 119 | 134 | 0.290 | 37 | 68 | 36 | 0 |
+| q8 | 43 | 119 | 135 | 0.290 | 36 | 69 | 36 | 0 |
+| q8 | 44 | 118 | 133 | 0.268 | 36 | 69 | 36 | 0 |
+| qkvo16 | 42 | 127 | 140 | 0.352 | 52 | 37 | 26 | 13 |
+| qkvo16 | 43 | 126 | 137 | 0.344 | 54 | 51 | 37 | 10 |
+| qkvo16 | 44 | 123 | 136 | 0.340 | 51 | 39 | 24 | 9 |
+| shared16 | 42 | 130 | 143 | 0.349 | 57 | 19 | 13 | 12 |
+| shared16 | 43 | 127 | 143 | 0.352 | 55 | 53 | 42 | 10 |
+| shared16 | 44 | 123 | 141 | 0.345 | 52 | 57 | 41 | 13 |
+| audio16 | 42 | 129 | 141 | 0.346 | 54 | 51 | 37 | 15 |
+| audio16 | 43 | 127 | 140 | 0.347 | 53 | 51 | 38 | 11 |
+| audio16 | 44 | 123 | 138 | 0.351 | 48 | 61 | 40 | 10 |
+
+The wider adapters produced exact altered spans and automatic fixes that the narrow `q8`
+adapter never produced, at the cost of lower altered detection in some seeds. A fresh,
+recording- and transcript-disjoint split (1,000 clips, 41 frozen protected pairs with unseen
+replacement vocabularies) was labeled with the pinned Whisper and Wav2Vec2 models and frozen
+before any v3 model saw it. Three predeclared checkpoints were evaluated on it once:
+
+| Checkpoint | Fresh pairs | Clean | Altered | Safe pairs | Exact spans | Natural caught (log-odds) | Brier | ECE |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| q8 seed 42 | 41 | 27 | 38 | 25 | 0 | 96 | 0.163 | 0.030 |
+| shared16 seed 43 | 41 | 38 | 29 | 28 | 4 | 100 | 0.133 | 0.031 |
+| audio16 seed 44 | 41 | 34 | 35 | 29 | 4 | 99 | 0.135 | 0.044 |
+
+Whisper confidence caught 81 of the fresh natural disagreements at the same budget. The
+continuous decision score is the teacher-forced log-probability gap between `HUMAN_LISTEN`
+and `ACCEPT`; Platt scaling was fit on development labels and evaluated on the fresh split,
+so calibration is reported, not used for ranking.
+
+The fresh split shares 70 speakers and 232 sessions with earlier splits by design. It is
+recording- and transcript-disjoint; speaker overlap is allowed and recorded in
+`fresh-report.json`.
+
 ## Phase 6. Evaluation and submission
 
 For the natural VoxPopuli test comparison, freeze `checkpoint-2253`, its Phase 3 prompt, and

@@ -16,16 +16,25 @@ image = (
 
 
 @app.function(image=image, cpu=8, memory=16384, volumes={"/mnt/halo": volume}, timeout=5400)
-def prepare():
-    try:
-        subprocess.run(
-            [sys.executable, "/root/voxpopuli.py", "--output", "/mnt/halo/data/voxpopuli-en"],
-            check=True,
+def prepare(fresh=False, limit=1_000):
+    corpus = "/mnt/halo/data/voxpopuli-en"
+    command = [sys.executable, "/root/voxpopuli.py", "--output", corpus]
+    if fresh:
+        command.extend(
+            [
+                "--fresh",
+                "--existing",
+                *(f"{corpus}/{split}.jsonl" for split in ("train", "dev", "test")),
+                "--limit",
+                str(limit),
+            ]
         )
+    try:
+        subprocess.run(command, check=True)
     finally:
         volume.commit()
 
 
 @app.local_entrypoint()
-def main():
-    prepare.remote()
+def main(fresh: bool = False, limit: int = 1_000):
+    prepare.remote(fresh, limit)

@@ -231,7 +231,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--limit", type=int, default=200)
-    parser.add_argument("--split", choices=("train", "dev", "test"), default="train")
+    parser.add_argument("--split", choices=("train", "dev", "test", "fresh"), default="train")
     parser.add_argument("--relabel", action="store_true", help="Reuse stored ASR hypotheses.")
     args = parser.parse_args()
     if args.offset < 0 or args.limit < 1:

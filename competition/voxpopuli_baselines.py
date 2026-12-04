@@ -11,7 +11,10 @@ from itertools import groupby
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from scipy.optimize import minimize
+from scipy.special import expit
 from voxpopuli_labels import supports_context, tokens
 
 SEED = 42
@@ -26,11 +29,16 @@ class Audit(BaseModel):
     error_span: list[int] | None = Field(min_length=2, max_length=2)
     error_type: Literal["substitution", "missing_word", "extra_word", "unclear"] | None
     proposed_fix: str | None
+    draft_text: str | None = None
     risk_score: float = Field(ge=0, le=1)
 
 
 def ratio(numerator, denominator):
     return numerator / denominator if denominator else None
+
+
+def confirmed_auto_fix(row):
+    return row.get("listening_verdict") == "reference" or row.get("fix_verification") == "independent_asr_context"
 
 
 def rank_metrics(scores, positives):
@@ -56,20 +64,87 @@ def rank_metrics(scores, positives):
     return metrics
 
 
+def fit_platt(scores, positives, ridge=1e-4):
+    if ridge < 0:
+        raise ValueError("Platt calibration ridge must be nonnegative.")
+    keys = sorted(scores)
+    values = np.array([scores[key] for key in keys], dtype=np.float64)
+    outcomes = np.array([key in positives for key in keys], dtype=np.float64)
+    if not np.isfinite(values).all() or len(set(outcomes.tolist())) != 2:
+        raise ValueError("Platt calibration needs finite scores and both outcome classes.")
+
+    def objective(parameters):
+        slope, intercept = parameters
+        logits = slope * values + intercept
+        loss = np.mean(np.logaddexp(0, logits) - outcomes * logits) + ridge * slope**2
+        residual = expit(logits) - outcomes
+        gradient = np.array(
+            [np.mean(residual * values) + 2 * ridge * slope, np.mean(residual)]
+        )
+        return loss, gradient
+
+    result = minimize(objective, np.array([1.0, 0.0]), jac=True, method="L-BFGS-B", bounds=((0, None), (None, None)))
+    if not result.success:
+        raise RuntimeError(f"Platt calibration failed: {result.message}.")
+    return {
+        "slope": float(result.x[0]),
+        "intercept": float(result.x[1]),
+        "ridge": ridge,
+        "rows": len(keys),
+        "positive_rows": int(outcomes.sum()),
+    }
+
+
+def apply_platt(scores, parameters):
+    return {
+        key: float(expit(parameters["slope"] * score + parameters["intercept"]))
+        for key, score in scores.items()
+    }
+
+
+def calibration_metrics(probabilities, positives):
+    keys = sorted(probabilities)
+    predicted = np.array([probabilities[key] for key in keys], dtype=np.float64)
+    outcomes = np.array([key in positives for key in keys], dtype=np.float64)
+    clipped = np.clip(predicted, 1e-7, 1 - 1e-7)
+    bins = np.minimum((predicted * 10).astype(int), 9)
+    ece = 0.0
+    for index in range(10):
+        selected = bins == index
+        if selected.any():
+            ece += selected.mean() * abs(predicted[selected].mean() - outcomes[selected].mean())
+    return {
+        "brier_score": float(np.mean((predicted - outcomes) ** 2)),
+        "log_loss": float(-np.mean(outcomes * np.log(clipped) + (1 - outcomes) * np.log(1 - clipped))),
+        "expected_calibration_error": float(ece),
+    }
+
+
 def reject_constant(value):
     raise ValueError(f"Invalid JSON constant: {value}")
 
 
-def parse_audit(raw, draft):
+def resolve_audit_strict(metadata):
+    schema = metadata.get("audit_schema", 1)
+    if not isinstance(schema, int) or isinstance(schema, bool) or schema not in (1, 2):
+        raise ValueError(f"Unknown audit schema: {schema!r}.")
+    return schema == 2
+
+
+def parse_audit(raw, draft, require_draft_text=False):
     try:
         value = json.loads(raw, parse_constant=reject_constant)
     except ValueError:
         return False, False, None
     auto = isinstance(value, dict) and value.get("decision") == "AUTO-FIX"
+    has_draft_text = isinstance(value, dict) and "draft_text" in value
+    if require_draft_text and isinstance(value, dict) and not has_draft_text:
+        return True, auto, None
     try:
         audit = Audit.model_validate(value)
     except ValidationError:
         return True, auto, None
+    expected_draft_text = None
     if audit.error_span is not None:
         start, end = audit.error_span
         if not 0 <= start <= end <= len(draft):
@@ -78,7 +153,17 @@ def parse_audit(raw, draft):
             return True, auto, None
         if audit.error_type == "missing_word" and start != end:
             return True, auto, None
-    if audit.decision == "ACCEPT" and (audit.error_span is not None or audit.error_type is not None):
+        expected_draft_text = draft[start:end]
+    if has_draft_text:
+        if audit.draft_text != expected_draft_text:
+            return True, auto, None
+        if audit.error_type in ("substitution", "extra_word") and not audit.draft_text:
+            return True, auto, None
+        if audit.error_type == "missing_word" and audit.draft_text != "":
+            return True, auto, None
+    if audit.decision == "ACCEPT" and any(
+        field is not None for field in (audit.error_span, audit.error_type, audit.proposed_fix, audit.draft_text)
+    ):
         return True, auto, None
     if auto:
         if not audit.proposed_fix or not audit.proposed_fix.strip() or audit.error_span is None:
@@ -104,11 +189,13 @@ def supported_fix(audit, row):
     return False
 
 
-def score_audits(scores, rows, positives):
+def score_audits(scores, rows, positives, require_draft_text=False):
     risk = {}
     totals = Counter()
     for clip, row in rows.items():
-        json_valid, auto, audit = parse_audit(scores[clip]["raw_output"], row["draft"])
+        json_valid, auto, audit = parse_audit(
+            scores[clip]["raw_output"], row["draft"], require_draft_text=require_draft_text
+        )
         risk[clip] = audit.risk_score if audit is not None else -1.0
         totals["json_valid"] += json_valid
         totals["schema_valid"] += audit is not None
@@ -149,6 +236,7 @@ def read_generation(shards, labels, labels_sha):
         metadata = json.loads((shard / "generation.json").read_text())
         generated, _ = read_rows(shard / "outputs.jsonl")
         offset, limit = metadata.pop("offset"), metadata.pop("limit")
+        resolve_audit_strict(metadata)
         if metadata["labels_sha256"] != labels_sha or (common is not None and metadata != common):
             raise ValueError(f"Generation metadata differs in {shard}.")
         common = metadata
@@ -165,7 +253,7 @@ def read_generation(shards, labels, labels_sha):
     return by_clip, common
 
 
-def run(manifest_path, labels_path, shards):
+def run(manifest_path, labels_path, shards, split="dev"):
     labels, labels_sha = read_rows(labels_path)
     manifest, manifest_sha = read_rows(manifest_path)
     by_clip = {row["audio_id"]: row for row in labels}
@@ -173,9 +261,9 @@ def run(manifest_path, labels_path, shards):
         if (
             any(source[field] != row[field] for field in ("audio_id", "audio", "audio_sha256"))
             or source["raw_text"] != row["reference"]
-            or not row["audio"].startswith("audio/dev/")
+            or not row["audio"].startswith(f"audio/{split}/")
         ):
-            raise ValueError("Development labels do not match the manifest.")
+            raise ValueError("Labels do not match the manifest split.")
     if len(by_clip) != len(labels) or not labels:
         raise ValueError("Expected unique labeled development clips.")
     generated, metadata = read_generation(shards, labels, labels_sha)
@@ -188,7 +276,9 @@ def run(manifest_path, labels_path, shards):
     random_metrics = rank_metrics(random_scores, positives)
     confidence_metrics = rank_metrics(confidence, positives)
     whisper_caught = confidence_metrics["recall_at_10pct"]["caught"]
-    transcribe_metrics = score_audits(generated, by_clip, positives)
+    transcribe_metrics = score_audits(
+        generated, by_clip, positives, require_draft_text=resolve_audit_strict(metadata)
+    )
     gate = "PASS" if whisper_caught > random_metrics["recall_at_10pct"]["caught"] else "REVIEW_REQUIRED"
     if "adapter_sha256" in metadata:
         sufficient_json = transcribe_metrics["json_valid_rate"] >= SFT_MINIMUM_JSON_VALID_RATE

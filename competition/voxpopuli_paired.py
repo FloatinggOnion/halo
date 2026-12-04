@@ -39,9 +39,13 @@ def build_pairs(manifest_path, labels_path):
     return pairs
 
 
-def score_pair(clean, altered, clean_text, altered_text):
-    json_clean, clean_auto, first = parse_audit(clean_text, clean["draft"])
-    json_altered, altered_auto, second = parse_audit(altered_text, altered["draft"])
+def score_pair(clean, altered, clean_text, altered_text, require_draft_text=False):
+    json_clean, clean_auto, first = parse_audit(
+        clean_text, clean["draft"], require_draft_text=require_draft_text
+    )
+    json_altered, altered_auto, second = parse_audit(
+        altered_text, altered["draft"], require_draft_text=require_draft_text
+    )
     edit = altered["label"]["edits"][0]
     accepted = first is not None and first.decision == "ACCEPT"
     reviewed = second is not None and second.decision == "HUMAN_LISTEN"
@@ -91,7 +95,7 @@ def run(corpus, labels_path, output, adapter):
                     "kind": variant["counterfactual_kind"],
                     "clean_reply": clean_reply,
                     "altered_reply": altered_reply,
-                    **score_pair(clean, variant, clean_reply, altered_reply),
+                    **score_pair(clean, variant, clean_reply, altered_reply, require_draft_text=True),
                 }
             )
     summary = {

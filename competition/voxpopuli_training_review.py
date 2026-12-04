@@ -6,7 +6,7 @@ from collections import Counter
 from pathlib import Path
 
 from transformers import WhisperProcessor
-from voxpopuli_baselines import parse_audit, read_rows
+from voxpopuli_baselines import confirmed_auto_fix, parse_audit, read_rows
 from voxpopuli_labels import Label, counterfactual, label_draft, normalized_wer, verify_label
 from voxpopuli_pilot import WHISPER, normalize_text
 
@@ -83,22 +83,28 @@ def training_target(row, verdict=None):
     label = row["label"]
     decision = "HUMAN_LISTEN" if verdict == "unclear" else label["decision"]
     edit = label["edits"][0] if label["edits"] and verdict != "unclear" else None
+    error_span = edit["draft_span"] if edit else None
     audit = {
         "decision": decision,
-        "error_span": edit["draft_span"] if edit else None,
+        "error_span": error_span,
         "error_type": edit["kind"] if edit else "unclear" if decision == "HUMAN_LISTEN" else None,
         "proposed_fix": label["proposed_fix"] if decision == "AUTO-FIX" else None,
+        "draft_text": row["draft"][slice(*error_span)] if error_span is not None else None,
         "risk_score": 0.1 if decision == "ACCEPT" else 0.9,
     }
-    _, auto, parsed = parse_audit(json.dumps(audit, allow_nan=False), row["draft"])
-    if parsed is None or (auto and verdict != "reference"):
+    _, auto, parsed = parse_audit(json.dumps(audit, allow_nan=False), row["draft"], require_draft_text=True)
+    confirmation = {**row, "listening_verdict": verdict}
+    if parsed is None or (auto and not confirmed_auto_fix(confirmation)):
         raise ValueError(f"Invalid or unconfirmed training target: {row['audio_id']}.")
-    return {
+    target = {
         **{field: row[field] for field in ("audio_id", "audio", "audio_sha256", "draft")},
         "target": audit,
         "listening_verdict": verdict,
         "source": "natural",
     }
+    if "fix_verification" in row:
+        target["fix_verification"] = row["fix_verification"]
+    return target
 
 
 def supervised_targets(rows, verdicts, controls_path):

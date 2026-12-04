@@ -20,7 +20,7 @@ image = (
 
 def run_pilot(offset, limit, relabel, split):
     corpus = "/mnt/halo/data/voxpopuli-en"
-    output = {"train": "phase2-pilot", "dev": "phase2-dev"}[split]
+    output = {"train": "phase2-pilot", "dev": "phase2-dev", "fresh": "phase2-fresh"}[split]
     flags = ["--relabel"] if relabel else []
     subprocess.run(
         [

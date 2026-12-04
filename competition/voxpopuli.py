@@ -107,13 +107,25 @@ def download_metadata():
     return blob
 
 
-def select_clips(blob, targets, reserve):
+def select_clips(blob, targets, reserve, *, source_splits=None, excluded=(), identity_exclusion=True):
+    excluded_values = {key: set() for key in ("audio_id", "speaker_id", "session_id")}
+    excluded_texts = set()
+    for row in excluded:
+        values = row if isinstance(row, dict) else asdict(row)
+        for key, past in excluded_values.items():
+            past.add(values[key])
+        text = comparable_text(values["normalized_text"])
+        if text:
+            excluded_texts.add(text)
+    excluded_index = TranscriptIndex(excluded_texts)
+    sources = targets if source_splits is None else source_splits
+
     pools = defaultdict(list)
     with io.TextIOWrapper(gzip.GzipFile(fileobj=io.BytesIO(blob)), encoding="utf-8") as stream:
         for row in csv.DictReader(stream, delimiter="|"):
             source_split, speaker, session = row["split"], row["speaker_id"].strip(), row["session_id"].strip()
             raw_text, normalized = row["original_text"].strip(), row["normed_text"].strip()
-            if source_split not in targets or speaker.casefold() in {"", "none", "nan", "unknown"}:
+            if source_split not in sources or speaker.casefold() in {"", "none", "nan", "unknown"}:
                 continue
             if not session or not raw_text or not normalized:
                 continue
@@ -126,6 +138,11 @@ def select_clips(blob, targets, reserve):
             audio_id = f"{session}-{row['id_']}"
             if not re.fullmatch(r"[A-Za-z0-9_.:-]+", audio_id):
                 raise ValueError(f"Invalid clip ID in the source annotations: {audio_id!r}")
+            if audio_id in excluded_values["audio_id"] or (
+                identity_exclusion
+                and (speaker in excluded_values["speaker_id"] or session in excluded_values["session_id"])
+            ):
+                continue
             clip = Clip(audio_id, source_split, speaker, session, raw_text, normalized)
             pools[split].append(clip)
 
@@ -138,7 +155,7 @@ def select_clips(blob, targets, reserve):
         size = target + reserve
         for clip in sorted(pools[split], key=lambda clip: (rank("clip", clip.audio_id), clip.audio_id)):
             text = comparable_text(clip.normalized_text)
-            if not text or text in seen or index.contains_match(text):
+            if not text or text in seen or excluded_index.contains_match(text) or index.contains_match(text):
                 continue
             chosen.append(clip)
             seen.add(text)
@@ -242,11 +259,10 @@ def write_text(path, content):
     os.replace(pending, path)
 
 
-def prepare(output, workers):
+def _materialize(output, workers, selected, targets, staging_name):
     output.mkdir(parents=True, exist_ok=True)
-    staging = output / ".staging"
+    staging = output / staging_name
     staging.mkdir(exist_ok=True)
-    selected = select_clips(download_metadata(), TARGETS, reserve=100)
     validate_splits({split: [asdict(clip) for clip in clips] for split, clips in selected.items()})
     wanted = defaultdict(set)
     for split, clips in selected.items():
@@ -283,13 +299,19 @@ def prepare(output, workers):
             row.update(audio=path.relative_to(output).as_posix(), duration_seconds=duration, audio_sha256=audio_hash)
             collected[split].append(row)
             audio_hashes.add(audio_hash)
-            if len(collected[split]) == TARGETS[split]:
+            if len(collected[split]) == targets[split]:
                 break
-        if len(collected[split]) != TARGETS[split]:
-            raise ValueError(f"Needed {TARGETS[split]} {split} clips, validated {len(collected[split])}.")
+        if len(collected[split]) != targets[split]:
+            raise ValueError(f"Needed {targets[split]} {split} clips, validated {len(collected[split])}.")
     validate_splits(collected)
     for split, rows in collected.items():
         write_text(output / f"{split}.jsonl", "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows))
+    return collected
+
+
+def prepare(output, workers):
+    selected = select_clips(download_metadata(), TARGETS, reserve=100)
+    collected = _materialize(output, workers, selected, TARGETS, ".staging")
     report = {
         "gate": "PASS",
         "dataset": "voxpopuli-en",
@@ -308,9 +330,77 @@ def prepare(output, workers):
     sys.stdout.write(json.dumps(report) + "\n")
 
 
+def prepare_fresh(output, workers, existing=None, limit=1_000):
+    if limit < 1:
+        raise ValueError("The fresh split limit must be positive.")
+    candidates = [output] if existing is None else ([existing] if isinstance(existing, Path) else existing)
+    manifest_paths = {}
+    for candidate in candidates:
+        paths = [candidate / f"{split}.jsonl" for split in TARGETS] if candidate.is_dir() else [candidate]
+        for path in paths:
+            split = path.stem
+            if split not in TARGETS or split in manifest_paths:
+                raise ValueError("Existing inputs must name the train, dev and test manifests exactly once.")
+            manifest_paths[split] = path
+    if manifest_paths.keys() != TARGETS.keys():
+        raise ValueError("Existing inputs must include the train, dev and test manifests.")
+
+    excluded = []
+    manifest_hashes = {}
+    for split in TARGETS:
+        raw = manifest_paths[split].read_bytes()
+        manifest_hashes[split] = hashlib.sha256(raw).hexdigest()
+        excluded.extend(json.loads(line) for line in raw.splitlines())
+    selected = select_clips(
+        download_metadata(),
+        {"test": limit},
+        reserve=100,
+        source_splits=("train", "dev", "test"),
+        excluded=excluded,
+        identity_exclusion=False,
+    )
+    collected = _materialize(output, workers, {"fresh": selected["test"]}, {"fresh": limit}, ".staging-fresh")
+    if {row["audio_sha256"] for row in collected["fresh"]} & {row["audio_sha256"] for row in excluded}:
+        raise ValueError("The fresh split shares audio checksums with an existing split.")
+    fresh_speakers = {row["speaker_id"] for row in collected["fresh"]}
+    fresh_sessions = {row["session_id"] for row in collected["fresh"]}
+    speaker_overlap = len(fresh_speakers & {row["speaker_id"] for row in excluded})
+    session_overlap = len(fresh_sessions & {row["session_id"] for row in excluded})
+    report = {
+        "gate": "PASS",
+        "dataset": "voxpopuli-en",
+        "counts": {split: len(rows) for split, rows in collected.items()},
+        "sample_rate": SAMPLE_RATE,
+        "source_splits": ["train", "dev", "test"],
+        "hash_pool": "test",
+        "reserve": 100,
+        "existing_manifest_sha256": manifest_hashes,
+        "split_independence": "recording and transcript; speakers and sessions may overlap",
+        "audio_id_overlap": 0,
+        "speaker_overlap": speaker_overlap,
+        "session_overlap": session_overlap,
+        "exact_or_near_duplicate_transcript_overlap": 0,
+        "audio_checksum_overlap": 0,
+        "transcript_similarity": "character trigram Jaccard >= 0.85",
+        "word_timestamps_available": False,
+        "archive_revision": ARCHIVE_REVISION,
+        "annotations_sha256": ANNOTATIONS_SHA,
+    }
+    write_text(output / "fresh-report.json", json.dumps(report, indent=2) + "\n")
+    sys.stdout.write(json.dumps(report) + "\n")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--fresh", action="store_true")
+    parser.add_argument("--existing", type=Path, nargs="+")
+    parser.add_argument("--limit", type=int, default=1_000)
     arguments = parser.parse_args()
-    prepare(arguments.output, arguments.workers)
+    if not arguments.fresh and (arguments.existing is not None or arguments.limit != 1_000):
+        parser.error("--existing and --limit require --fresh")
+    if arguments.fresh:
+        prepare_fresh(arguments.output, arguments.workers, arguments.existing, arguments.limit)
+    else:
+        prepare(arguments.output, arguments.workers)

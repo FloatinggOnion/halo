@@ -19,6 +19,7 @@ def pack(split):
         "train": ("phase4/targets/targets.jsonl",),
         "dev": ("phase2-dev/0-1500/labels.jsonl",),
         "test": (),
+        "fresh": ("phase2-fresh/0-1000/labels.jsonl", "phase4/fresh/pairs.jsonl"),
     }[split]
     export = corpus / "phase4" / "export"
     export.mkdir(parents=True, exist_ok=True)
@@ -39,7 +40,9 @@ def pack(split):
 
 
 @app.local_entrypoint()
-def main(test: bool = False):
-    splits = ("test",) if test else ("train", "dev")
+def main(test: bool = False, fresh: bool = False):
+    if test and fresh:
+        raise ValueError("Choose only one of test and fresh.")
+    splits = ("fresh",) if fresh else (("test",) if test else ("train", "dev"))
     for path in pack.map(splits):
         sys.stdout.write(path + "\n")

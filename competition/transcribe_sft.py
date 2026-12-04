@@ -7,13 +7,14 @@ import sys
 from functools import partial
 from pathlib import Path
 
+import torch
 from datasets import Dataset
-from peft import LoraConfig
+from transcribe_adapters import ADAPTER_VARIANTS, lora_config
 from transcribe_baseline import PROMPT
 from transcribe_smoke import MODEL, REVISION, AudioCollator, audit_messages, load_model
 from transformers import AutoProcessor, TrainerCallback, set_seed
 from trl import SFTConfig
-from voxpopuli_baselines import parse_audit, read_rows
+from voxpopuli_baselines import confirmed_auto_fix, parse_audit, read_rows
 from voxpopuli_pilot import read_audio
 
 from halo.distributed.parallelism_config import ParallelismConfig
@@ -25,6 +26,7 @@ def load_targets(corpus, targets_path):
     manifest, _ = read_rows(corpus / "train.jsonl")
     train = {row["audio_id"]: row for row in manifest}
     rows, _ = read_rows(targets_path)
+    require_draft_text = any("draft_text" in row["target"] for row in rows)
     seen = set()
     for row in rows:
         source = train.get(row["audio_id"])
@@ -37,8 +39,10 @@ def load_targets(corpus, targets_path):
         ):
             raise ValueError(f"Duplicate or mismatched training example: {row['audio_id']}.")
         seen.add(key)
-        _, auto, audit = parse_audit(json.dumps(row["target"], allow_nan=False), row["draft"])
-        if audit is None or (auto and row.get("listening_verdict") != "reference"):
+        _, auto, audit = parse_audit(
+            json.dumps(row["target"], allow_nan=False), row["draft"], require_draft_text=require_draft_text
+        )
+        if audit is None or (auto and not confirmed_auto_fix(row)):
             raise ValueError(f"Invalid audit or unconfirmed automatic fix: {row['audio_id']}.")
     if not rows:
         raise ValueError("The training targets must contain examples.")
@@ -60,7 +64,7 @@ class HalfEpochCheckpoints(TrainerCallback):
             raise RuntimeError(f"Non-finite training metrics at step {state.global_step}: {logs}.")
 
 
-def run(corpus, targets_path, output, preflight, pilot=False):
+def run(corpus, targets_path, output, preflight, pilot=False, adapter_variant="q8"):
     rows = load_targets(corpus, targets_path)
     if pilot:
         rows = [
@@ -90,8 +94,8 @@ def run(corpus, targets_path, output, preflight, pilot=False):
     config = SFTConfig(
         output_dir=str(output),
         num_train_epochs=2,
-        per_device_train_batch_size=1,
-        gradient_accumulation_steps=1 if pilot else 8,
+        per_device_train_batch_size=1 if pilot else 2,
+        gradient_accumulation_steps=1 if pilot else 4,
         max_steps=len(rows) if pilot else -1,
         learning_rate=1e-4,
         lr_scheduler_type="cosine",
@@ -112,11 +116,14 @@ def run(corpus, targets_path, output, preflight, pilot=False):
         args=config,
         train_dataset=Dataset.from_list(rows),
         processing_class=processor,
-        peft_config=LoraConfig(r=8, lora_alpha=16, target_modules=r".*language_model.*\.q_proj", revision=REVISION),
+        peft_config=lora_config(adapter_variant, model.config),
         parallelism_config=ParallelismConfig(use_grouped_gemm=False),
         data_collator=collator,
         callbacks=[] if pilot else [HalfEpochCheckpoints()],
     )
+    base = trainer.model.get_base_model()
+    if base.model.audio_tower.dtype != torch.float32 or base.model.multi_modal_projector.weight.dtype != torch.float32:
+        raise RuntimeError("PEFT changed the Transcribe audio tower or projector away from FP32.")
     trainer.train()
     steps = [item for item in trainer.state.log_history if "loss" in item]
     if pilot:
@@ -154,5 +161,6 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--preflight", action="store_true")
     mode.add_argument("--pilot", action="store_true")
+    parser.add_argument("--adapter-variant", choices=ADAPTER_VARIANTS, default="q8")
     args = parser.parse_args()
-    run(args.corpus, args.targets, args.output, args.preflight, args.pilot)
+    run(args.corpus, args.targets, args.output, args.preflight, args.pilot, args.adapter_variant)

@@ -161,6 +161,7 @@ def run(corpus, targets, adapter, output, method, groups, seed):
     initial = [param.detach().clone() for param in trainable]
     optimizer = torch.optim.AdamW(trainable, lr=LEARNING_RATE)
     records = []
+    candidate_records = []
     audio_effect = None
     for index, row in enumerate(rows, 1):
         inputs, tokens, mask, replies = rollouts(processor, model, corpus, row)
@@ -178,7 +179,27 @@ def run(corpus, targets, adapter, output, method, groups, seed):
             "fully_correct": [grade.fully_correct for grade in grades],
             "update": update,
         }
+        updates_before = sum(previous["update"] is not None for previous in records)
         records.append(record)
+        for candidate_index, (reply, grade) in enumerate(zip(replies, grades, strict=True)):
+            candidate_records.append(
+                {
+                    "method": method,
+                    "seed": seed,
+                    "group": index,
+                    "candidate_index": candidate_index,
+                    "updates_before_group": updates_before,
+                    "audio_id": row["audio_id"],
+                    "audio_sha256": row["audio_sha256"],
+                    "draft": row["draft"],
+                    "source": row["source"],
+                    "target_decision": row["target"]["decision"],
+                    "raw_output": reply,
+                    "reward": grade.reward,
+                    "decision_correct": grade.decision_correct,
+                    "fully_correct": grade.fully_correct,
+                }
+            )
         sys.stdout.write(json.dumps(record, allow_nan=False) + "\n")
         sys.stdout.flush()
 
@@ -193,12 +214,18 @@ def run(corpus, targets, adapter, output, method, groups, seed):
     if all(torch.equal(param.detach(), before) for param, before in zip(trainable, initial, strict=True)):
         raise RuntimeError("Training steps did not change the adapter weights.")
     output.mkdir(parents=True, exist_ok=True)
+    (output / "candidates.jsonl").write_text(
+        "".join(json.dumps(record, allow_nan=False) + "\n" for record in candidate_records)
+    )
     model.save_pretrained(output / "adapter", selected_adapters=["default"])
     with (adapter / "adapter_model.safetensors").open("rb") as weights:
         initialization = hashlib.file_digest(weights, "sha256").hexdigest()
     summary = {
         "method": method,
         "initial_adapter_sha256": initialization,
+        "initial_adapter_config_sha256": hashlib.sha256((adapter / "adapter_config.json").read_bytes()).hexdigest(),
+        "targets_sha256": hashlib.sha256(targets.read_bytes()).hexdigest(),
+        "candidates": len(records) * GROUP_SIZE,
         "groups": len(records),
         "completions_per_group": GROUP_SIZE,
         "seed": seed,

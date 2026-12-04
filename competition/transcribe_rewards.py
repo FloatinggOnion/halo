@@ -4,7 +4,7 @@ import random
 from dataclasses import dataclass
 from itertools import zip_longest
 
-from voxpopuli_baselines import parse_audit
+from voxpopuli_baselines import confirmed_auto_fix, parse_audit
 from voxpopuli_labels import tokens
 
 
@@ -17,11 +17,12 @@ class ReplyGrade:
 
 def grade_reply(raw, row):
     target = row["target"]
-    _, auto, audit = parse_audit(raw, row["draft"])
+    # Schema-v2 targets make their rollouts strict; reviewed legacy targets keep their original scoring.
+    _, auto, audit = parse_audit(raw, row["draft"], require_draft_text="draft_text" in target)
     if audit is None:
         return ReplyGrade(-2.0, False, False)
     if auto and (
-        row.get("listening_verdict") != "reference"
+        not confirmed_auto_fix(row)
         or target["proposed_fix"] is None
         or audit.error_span != target["error_span"]
         or [word.normalized for word in tokens(audit.proposed_fix)]

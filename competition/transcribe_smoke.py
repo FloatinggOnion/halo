@@ -26,7 +26,9 @@ STEPS = 5
 SAMPLE_RATE = 16_000
 SMOKE_PROMPT = (
     "Audit the draft against the recording. Return one JSON object with "
-    "decision, error_span, proposed_fix and risk_score. Draft: "
+    "decision, error_span, error_type, proposed_fix, draft_text and risk_score. "
+    "Give zero-based end-exclusive offsets and set draft_text to the exact substring they select, "
+    "an empty string for a missing word, or null without a span. Draft: "
 )
 
 
@@ -35,14 +37,23 @@ def fixture_rows():
         [
             {
                 "draft": "The parcel arrives on Tuesday.",
-                "target": {"decision": "ACCEPT", "error_span": None, "proposed_fix": None, "risk_score": 0.1},
+                "target": {
+                    "decision": "ACCEPT",
+                    "error_span": None,
+                    "error_type": None,
+                    "proposed_fix": None,
+                    "draft_text": None,
+                    "risk_score": 0.1,
+                },
             },
             {
                 "draft": "The parcel arrive on Tuesday.",
                 "target": {
                     "decision": "AUTO-FIX",
-                    "error_span": "arrive",
+                    "error_span": [11, 17],
+                    "error_type": "substitution",
                     "proposed_fix": "arrives",
+                    "draft_text": "arrive",
                     "risk_score": 0.9,
                 },
             },
@@ -50,8 +61,10 @@ def fixture_rows():
                 "draft": "The parcel arrives on Thursday.",
                 "target": {
                     "decision": "HUMAN_LISTEN",
-                    "error_span": "Thursday",
+                    "error_span": [21, 29],
+                    "error_type": "substitution",
                     "proposed_fix": None,
+                    "draft_text": "Thursday",
                     "risk_score": 0.9,
                 },
             },
