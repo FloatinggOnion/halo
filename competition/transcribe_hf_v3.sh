@@ -130,6 +130,58 @@ case "$method" in
     python "$code/voxpopuli_fresh_score.py" "$bucket/fresh-corpus" "$output/natural" \
       "$scratch" "$runs/rl-v3/$variant/seed-$seed/dev" "$output/natural/metrics.json"
     ;;
+  pref)
+    [[ $# -eq 3 ]] || usage
+    variant="$2"
+    seed="$3"
+    require_variant "$variant"
+    require_seed "$seed"
+    src="$runs/rl-v3/$variant/seed-$seed"
+    output="$runs/pref-v3/$variant/seed-$seed"
+    if [[ -e "$output" ]]; then
+      echo "The preference output already exists: $output" >&2
+      exit 1
+    fi
+    if [[ ! -f "$src/adapter/adapter_model.safetensors" ]]; then
+      echo "The RFT adapter is missing: $src/adapter" >&2
+      exit 1
+    fi
+    prepare_training
+    python "$code/transcribe_pref.py" "$scratch" "$src/candidates.jsonl" "$scratch/train.jsonl" \
+      "$src/adapter" "$output" --seed "$seed"
+    tar -xf "$bucket/inputs/dev.tar.gz" -C "$scratch"
+    labels="$scratch/phase2-dev/0-1500/labels.jsonl"
+    python "$code/transcribe_baseline.py" "$scratch" "$labels" "$output/dev" \
+      --offset 0 --limit 1500 --batch-size 8 --adapter "$output/adapter"
+    python "$code/voxpopuli_rl_eval.py" "$scratch/dev.jsonl" "$labels" "$output/dev" "$output/dev/metrics.json"
+    tar -xf "$bucket/inputs/test.tar.gz" -C "$scratch"
+    python "$code/voxpopuli_paired.py" "$scratch" "$runs/test/labels/labels.jsonl" \
+      "$output/paired" --adapter "$output/adapter"
+    ;;
+  preffresh)
+    [[ $# -eq 3 ]] || usage
+    variant="$2"
+    seed="$3"
+    require_variant "$variant"
+    require_seed "$seed"
+    adapter="$runs/pref-v3/$variant/seed-$seed/adapter"
+    output="$runs/fresh-pref-v3/$variant/seed-$seed"
+    if [[ -e "$output" ]]; then
+      echo "The preference fresh evaluation already exists: $output" >&2
+      exit 1
+    fi
+    if [[ ! -f "$adapter/adapter_model.safetensors" ]]; then
+      echo "The preference adapter is missing: $adapter" >&2
+      exit 1
+    fi
+    python "$code/voxpopuli_fresh.py" "$bucket/fresh-corpus" "$output/paired" --adapter "$adapter"
+    python "$code/transcribe_baseline.py" "$bucket/fresh-corpus" \
+      "$bucket/fresh-corpus/phase2-fresh/0-1000/labels.jsonl" "$output/natural" \
+      --offset 0 --limit 1000 --batch-size 8 --split fresh --adapter "$adapter"
+    tar -xf "$bucket/inputs/dev.tar.gz" -C "$scratch"
+    python "$code/voxpopuli_fresh_score.py" "$bucket/fresh-corpus" "$output/natural" \
+      "$scratch" "$runs/pref-v3/$variant/seed-$seed/dev" "$output/natural/metrics.json"
+    ;;
   *)
     usage
     ;;

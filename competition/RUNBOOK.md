@@ -412,6 +412,25 @@ The fresh split shares 70 speakers and 232 sessions with earlier splits by desig
 recording- and transcript-disjoint; speaker overlap is allowed and recorded in
 `fresh-report.json`.
 
+### Preference follow-up
+
+A DPO plus SFT-anchor stage trained on on-policy candidate pairs from the two strongest
+adapters: 82 pairs for shared16 seed 43 (68 decision, 14 localization) and 83 for audio16
+seed 44 (74 decision, 9 localization). Development results:
+
+| Checkpoint | Dev caught | + Whisper tie | Span F1 | Pairs | Exact spans | Auto-fixes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| shared16 seed 43 RFT | 127 | 143 | 0.352 | 42 | 10 | 2 |
+| shared16 seed 43 + preference | 131 | 142 | 0.356 | 39 | 11 | 3 |
+| audio16 seed 44 RFT | 123 | 138 | 0.351 | 40 | 10 | 0 |
+| audio16 seed 44 + preference | 123 | 137 | 0.352 | 38 | 10 | 0 |
+
+The preference stage raised shared16's raw ranking, span F1 and automatic fixes but lowered
+joint pair success in both arms. No fresh preference run was made because the development
+gate did not improve. The best technique so far is wider-adapter RFT: shared16 seed 43 leads
+on development pairs (42) and audio16 seed 44 on fresh pairs (29); they are within one seed of
+each other and neither turns exact localization into a solved behavior.
+
 ## Phase 6. Evaluation and submission
 
 For the natural VoxPopuli test comparison, freeze `checkpoint-2253`, its Phase 3 prompt, and
