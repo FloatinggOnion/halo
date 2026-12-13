@@ -146,7 +146,7 @@ finetune:
     --output "$(mktemp -d)/eval" --seed 43
     --adapter hub:FloatinggOnion/nemotron-transcribe-audio-review@cc6b802b2d8e2e42f60fc007aec89f1f6552f47a
   eval_data: "https://huggingface.co/datasets/FloatinggOnion/voxpopuli-audio-review-fresh"
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  post: "https://x.com/floatinggonion/status/2132234831211762031"
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
@@ -189,7 +189,7 @@ builds_on:
   - "https://huggingface.co/datasets/facebook/voxpopuli/tree/719aaef8225945c0d80b277de6c79aa42ab053d5"
   - "https://huggingface.co/openai/whisper-small/tree/973afd24965f72e36ca33b3055d56a652f456b4d"
   - "https://huggingface.co/facebook/wav2vec2-base-960h/tree/22aad52d435eb6dbaf354bdad9b0da84ce7d6156"
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+writeup: "https://huggingface.co/spaces/FloatinggOnion/nemotron-transcribe-review"
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and

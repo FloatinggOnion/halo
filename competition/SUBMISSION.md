@@ -10,6 +10,7 @@ update this file in the same commit as the manifest, and state no number here th
 - Best-use tracks: None
 - Team lead: @FloatinggOnion
 - Public submission branch: `work`
+- [Writeup](https://huggingface.co/spaces/FloatinggOnion/nemotron-transcribe-review) · [X post](https://x.com/floatinggonion/status/2132234831211762031)
 
 ## What changed and why
 
