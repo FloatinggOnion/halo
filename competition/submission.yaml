@@ -68,7 +68,7 @@ run:
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "H200"  # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  minutes: 60     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -200,7 +200,7 @@ agents:
   - {name: "OpenCode", model: "Kimi 3.1"}
   - {name: "OpenCode", model: "SubQ Savant 1.4"}
   - {name: "Codex", model: "GPT-6"}
-notes: "Omit --adapter from finetune.eval_command to score the pinned untuned model. Both arms returned the same scores for evaluation seeds 42, 43 and 44. The earlier Whisper-confidence ranking surfaced 81 reference disagreements in 100 reviews on this split. The run artifact records each H200 elapsed time with mounted data. The corpus build starts in competition/voxpopuli.py and competition/voxpopuli_pilot.py. The RFT stage starts from the 1.5-epoch SFT adapter. The frozen split is recording- and transcript-disjoint and shares some speakers and sessions with earlier splits."
+notes: "Omit --adapter from finetune.eval_command to score the pinned untuned model. Both arms returned the same scores for evaluation seeds 42, 43 and 44. The earlier Whisper-confidence ranking surfaced 81 reference disagreements in 100 reviews on this split. The public H200 reproduction used a clean checkout and anonymous downloads. Its full command time is recorded in the run artifact. The corpus build starts in competition/voxpopuli.py and competition/voxpopuli_pilot.py. The RFT stage starts from the 1.5-epoch SFT adapter. The frozen split is recording- and transcript-disjoint and shares some speakers and sessions with earlier splits."
 limitations: "Exact span localization remains incomplete. Reference disagreements may include valid wording differences. Automatic-edit precision and reviewer time savings are unestablished. Results cover short English VoxPopuli clips."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.

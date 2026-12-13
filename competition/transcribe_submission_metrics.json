@@ -308,5 +308,13 @@
     ]
   },
   "checkout_before_submission_evaluator": "7d87a415",
-  "evaluator_sha256": "89a878f30316e142bda296ccd56a0966807ba3639a15da52391f4f64a3382fdc"
+  "evaluator_sha256": "89a878f30316e142bda296ccd56a0966807ba3639a15da52391f4f64a3382fdc",
+  "public_reproduction": {
+    "commit": "8400eaeb640fe9f27c5ab37f8fcd11f26bb3bf59",
+    "elapsed_seconds": 3571.6530416260002,
+    "runs": 6,
+    "gpu": "H200",
+    "provider": "Modal",
+    "job": "https://modal.com/apps/floatinggonion/main/ap-che5e58DMpyTsU6PQCSJtO"
+  }
 }

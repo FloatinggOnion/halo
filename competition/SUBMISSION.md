@@ -46,8 +46,7 @@ bash -c 'set -eu; root=$(mktemp -d /tmp/halo-audit-eval.XXXXXXXX); export HF_HUB
 ```
 
 Run in the Halo 1.3.0 Hopper image on one H200. The same evaluator loads the pinned
-untuned model when `--adapter` is omitted. Both checkpoints reproduced their seed-42 results
-from a clean checkout using anonymous downloads. The [evaluation artifact](transcribe_submission_metrics.json) records per-arm runtimes with the frozen data mounted.
+untuned model when `--adapter` is omitted. Both checkpoints reproduced all three evaluation seeds from a clean checkout using anonymous downloads. The full command took about 60 minutes. The [evaluation artifact](transcribe_submission_metrics.json) records the timings.
 
 ## What it builds on
 
