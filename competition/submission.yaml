@@ -185,6 +185,7 @@ final_review: true
 #      for example trajectories.tar.gz.
 trajectories:
   - "competition/opencode-trajectories.tar.gz"
+  - "competition/codex-trajectories.tar.gz"
 builds_on:
   - "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B/tree/c17667641642c4265ff2b7037dd101b7d4567634"
   - "https://huggingface.co/datasets/facebook/voxpopuli/tree/719aaef8225945c0d80b277de6c79aa42ab053d5"
@@ -200,7 +201,7 @@ artifacts:
 agents:
   - {name: "OpenCode", model: "Kimi 3.1"}
   - {name: "OpenCode", model: "SubQ Savant 1.4"}
-  - {name: "Codex", model: "GPT-6"}
+  - {name: "Codex", model: "gpt-6.2-sol"}
 notes: "Omit --adapter from finetune.eval_command to score the pinned untuned model. Both arms returned the same scores for evaluation seeds 42, 43 and 44. The earlier Whisper-confidence ranking surfaced 81 reference disagreements in 100 reviews on this split. The public H200 reproduction used a clean checkout and anonymous downloads. Its full command time is recorded in the run artifact. The corpus build starts in competition/voxpopuli.py and competition/voxpopuli_pilot.py. The RFT stage starts from the 1.5-epoch SFT adapter. The frozen split is recording- and transcript-disjoint and shares some speakers and sessions with earlier splits."
 limitations: "Exact span localization remains incomplete. Reference disagreements may include valid wording differences. Automatic-edit precision and reviewer time savings are unestablished. Results cover short English VoxPopuli clips."
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
